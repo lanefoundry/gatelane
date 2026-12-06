@@ -17,6 +17,9 @@ import { AnnotationQueuesPage, QueueDetailPage } from "./pages/Annotation";
 import { EvaluatorsPage } from "./pages/Evaluators";
 import { ModelPricesPage } from "./pages/ModelPrices";
 import { PromptAutomationsPage } from "./pages/PromptAutomations";
+import { DashboardsPage, DashboardDetailPage } from "./pages/Dashboards";
+import { AlertsPage } from "./pages/Alerts";
+import { UsersPage, UserDetailPage } from "./pages/Users";
 import { PromptsPage, PromptDetailPage } from "./pages/Prompts";
 import { PlaygroundPage } from "./pages/Playground";
 
@@ -36,6 +39,8 @@ function Router() {
   // Routes with a parameter or query: #trace/<id>, #session/<id>, #traces?sessionId=...
   const [path = "", rawQuery = ""] = hash.split("?", 2);
   if (path.startsWith("#trace/")) return <TraceDetailPage key={path} id={decodeURIComponent(path.slice(7))} />;
+  if (path.startsWith("#user/")) return <UserDetailPage key={path} id={decodeURIComponent(path.slice(6))} />;
+  if (path.startsWith("#dashboard/")) return <DashboardDetailPage key={path} id={decodeURIComponent(path.slice(11))} />;
   if (path.startsWith("#session/")) return <SessionDetailPage key={path} id={decodeURIComponent(path.slice(9))} />;
   if (path.startsWith("#eval-dataset/")) return <EvalDatasetDetailPage key={path} name={decodeURIComponent(path.slice(14))} />;
   if (path.startsWith("#prompt/")) return <PromptDetailPage key={path} name={decodeURIComponent(path.slice(8))} />;
@@ -45,7 +50,10 @@ function Router() {
 
   switch (path) {
     case "#sessions": return <SessionsPage />;
+    case "#users": return <UsersPage />;
     case "#metrics": return <MetricsPage />;
+    case "#dashboards": return <DashboardsPage />;
+    case "#alerts": return <AlertsPage />;
     case "#scores": return <ScoresPage />;
     case "#eval-datasets": return <EvalDatasetsPage />;
     case "#annotation": return <AnnotationQueuesPage />;

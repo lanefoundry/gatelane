@@ -70,6 +70,8 @@ Worker 同時也是一個 LLM 可觀測性與評估後端，使用 Langfuse 的�
 |---|---|
 | 追蹤 | OTLP/HTTP（protobuf 或 JSON，可 gzip），端點為 `/api/public/otel/v1/traces` 和 `/v1/otel/v1/traces`；Langfuse 風格的批次寫入在 `/v1/ingestion`。讀取 `langfuse.*`、OpenTelemetry GenAI 和 OpenInference 屬性，以及 NeMo Guardrails rails。提供追蹤、巢狀 observation、session，以及用量與成本分項。 |
 | 指標 | 每個模型的每日次數、token、成本、平均與 p95 延遲。缺少成本時依 token 推算，自訂的模型價格優先。每個用量 bucket 各自定價：cache read、cache write、reasoning。 |
+| Dashboard 與告警 | Langfuse 的 Metrics API v2（`/api/public/v2/metrics`：observation 與分數 view、dimension、filter、sum / avg / 百分位數 / histogram、時間分桶）。可自訂 dashboard，widget 有折線、長條、數字、表格。告警規則可對任一指標設定滾動時間窗與門檻，開始觸發與恢復時通知 Slack 或帶簽章的 webhook。 |
+| 使用者與搜尋 | Users 頁列出每位使用者的追蹤、session、錯誤、token 與成本。追蹤可搜尋 id、名稱、使用者、session，或對 input、output、metadata 做全文搜尋。 |
 | 分數 | 數值、類別、布林、文字和修正（correction）分數，可掛在追蹤、observation 和 session 上；由 score config 驗證。 |
 | 線上 LLM-as-judge | evaluator 依條件篩選並抽樣新的追蹤或 observation，以 cron 評分；也可以隨時回補（backfill）。 |
 | 人工標註 | 針對追蹤、observation 和 session 的標註佇列。 |
@@ -509,10 +511,14 @@ pnpm verify:pack      # 把這些 tarball 裝進臨時專案並實際使用它�
 |---|---|---|
 | POST | `/v1/otel/v1/traces`, `/api/public/otel/v1/traces` | OTLP/HTTP 追蹤（protobuf 或 JSON） |
 | POST | `/v1/ingestion` | 批次事件：建立 / 更新追蹤、observation 和分數 |
-| GET | `/v1/traces`, `/v1/traces/:id` | 追蹤列表（可依 user、session、tag、name、時間篩選）/ 單筆追蹤，含 observation 樹與分數 |
+| GET | `/v1/traces`, `/v1/traces/:id` | 追蹤列表（可依 user、session、tag、name、時間篩選；`search`，加 `searchType=content` 為全文搜尋）/ 單筆追蹤，含 observation 樹與分數 |
+| GET | `/v1/users`, `/v1/users/:id` | 追蹤中出現的使用者與彙總 |
 | GET | `/v1/sessions`, `/v1/sessions/:id` | Session |
 | GET / POST | `/v1/scores` | 分數 |
 | GET | `/v1/metrics/daily` | 每個模型的每日指標 |
+| GET / POST | `/v1/metrics/query`（也有 `GET /api/public/v2/metrics?query=`） | Metrics API v2 查詢 |
+| GET / POST / PUT / DELETE | `/v1/dashboards[/:id]` | 自訂 dashboard（widget 是 Metrics API v2 查詢） |
+| GET / POST / PATCH / DELETE | `/v1/alerts[/:id]`、`POST /v1/alerts/:id/test`、`GET /v1/alerts/:id/events`、`POST /v1/alerts/evaluate` | 告警規則（Slack incoming webhook 或帶簽章的 webhook，URL 加密存放），由 cron trigger 評估 |
 
 評估：
 

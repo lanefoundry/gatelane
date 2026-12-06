@@ -7,7 +7,7 @@ import { getTraces, type TraceSummary } from "../lib/api";
 
 const PAGE_SIZE = 50;
 
-type Filters = { userId: string; sessionId: string; name: string; tag: string };
+type Filters = { userId: string; sessionId: string; name: string; tag: string; search: string; fullText: boolean };
 
 /** Initial filters come from the hash query, e.g. #traces?sessionId=abc */
 function filtersFromHash(query: URLSearchParams): Filters {
@@ -16,6 +16,8 @@ function filtersFromHash(query: URLSearchParams): Filters {
     sessionId: query.get("sessionId") ?? "",
     name: query.get("name") ?? "",
     tag: query.get("tag") ?? "",
+    search: query.get("search") ?? "",
+    fullText: query.get("fullText") === "1",
   };
 }
 
@@ -29,7 +31,7 @@ export function TracesPage({ query }: { query: URLSearchParams }) {
     queryFn: () => getTraces({ ...filters, limit: PAGE_SIZE, offset: page * PAGE_SIZE }),
   });
 
-  const field = (key: keyof Filters, placeholder: string) => (
+  const field = (key: "userId" | "sessionId" | "name" | "tag" | "search", placeholder: string) => (
     <input
       aria-label={placeholder}
       placeholder={placeholder}
@@ -50,6 +52,11 @@ export function TracesPage({ query }: { query: URLSearchParams }) {
           setFilters(draft);
         }}
       >
+        {field("search", "Search id, name, user, session")}
+        <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 13 }}>
+          <input type="checkbox" checked={draft.fullText} onChange={(e) => setDraft({ ...draft, fullText: e.target.checked })} />
+          Full text (input / output)
+        </label>
         {field("name", "Name")}
         {field("userId", "User ID")}
         {field("sessionId", "Session ID")}

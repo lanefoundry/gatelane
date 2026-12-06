@@ -10,6 +10,9 @@ import { evalApi } from "./eval-api.js";
 import { promptsApi, promptsV3Api } from "./prompts-api.js";
 import { promptAutomationsApi } from "./prompt-automations.js";
 import { llmConnectionsApi } from "./llm-connections.js";
+import { metricsV2Api } from "./metrics-v2.js";
+import { dashboardsApi } from "./dashboards-api.js";
+import { alertsApi, evaluateAlerts } from "./alerts.js";
 import { playgroundApi } from "./playground-api.js";
 import { oobApi } from "./oob-api.js";
 import { mcpFixtureApi } from "./mcp-fixture-api.js";
@@ -32,12 +35,16 @@ app.route("/v1", evalApi);
 app.route("/v1", promptsApi);
 app.route("/v1", promptAutomationsApi);
 app.route("/v1", llmConnectionsApi);
+app.route("/v1", metricsV2Api);
+app.route("/v1", dashboardsApi);
+app.route("/v1", alertsApi);
 app.route("/v1", playgroundApi);
 app.route("/v1", oobApi);
 app.route("/v1", mcpFixtureApi);
 app.route("/api/public", llmConnectionsApi);
 app.route("/api/public", langfuseCompatApi);
 app.route("/api/public/v2", promptsApi);
+app.route("/api/public/v2", metricsV2Api);
 app.route("/api/public/v3", promptsV3Api);
 
 export default {
@@ -49,6 +56,11 @@ export default {
       await runOnlineEvaluators(env);
     } catch (err) {
       console.error("online evaluators failed", err);
+    }
+    try {
+      await evaluateAlerts(env);
+    } catch (err) {
+      console.error("alerts failed", err);
     }
   },
 };

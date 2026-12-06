@@ -188,9 +188,30 @@ function qs(params: Record<string, string | number | undefined>): string {
   return s ? `?${s}` : "";
 }
 
-export function getTraces(f: { userId?: string; sessionId?: string; name?: string; tag?: string; since?: string; limit?: number; offset?: number }) {
-  const { tag, ...rest } = f;
-  return fetchJson<{ traces: TraceSummary[] }>(`/v1/traces${qs({ ...rest, tags: tag })}`);
+export function getTraces(f: { userId?: string; sessionId?: string; name?: string; tag?: string; since?: string; search?: string; fullText?: boolean; limit?: number; offset?: number }) {
+  const { tag, fullText, ...rest } = f;
+  return fetchJson<{ traces: TraceSummary[] }>(`/v1/traces${qs({ ...rest, tags: tag, searchType: fullText ? "content" : undefined })}`);
+}
+
+export interface UserSummary {
+  id: string;
+  traceCount: number;
+  sessionCount: number;
+  observationCount: number;
+  errorCount: number;
+  firstAt: string;
+  lastAt: string;
+  usage: Usage;
+  costUsd: number | null;
+  [key: string]: unknown;
+}
+
+export function getUsers(f: { search?: string; limit?: number; offset?: number } = {}) {
+  return fetchJson<{ users: UserSummary[] }>(`/v1/users${qs(f)}`);
+}
+
+export function getUser(id: string) {
+  return fetchJson<UserSummary>(`/v1/users/${encodeURIComponent(id)}`);
 }
 
 export function getTrace(id: string) {
@@ -430,3 +451,63 @@ export const getPromptAutomationExecutions = (id: string) =>
 export const getProtectedLabels = () => fetchJson<{ labels: string[]; admin: boolean }>("/v1/prompt-protected-labels");
 export const protectPromptLabel = (label: string) => sendJson<{ labels: string[] }>("POST", "/v1/prompt-protected-labels", { label });
 export const unprotectPromptLabel = (label: string) => sendJson<null>("DELETE", `/v1/prompt-protected-labels/${encodeURIComponent(label)}`);
+
+// --- Metrics API v2, dashboards, alerts ---------------------------------------------------
+
+export type MetricsView = "observations" | "scores-numeric" | "scores-boolean" | "scores-categorical";
+export interface MetricsFilter { column: string; operator: string; value?: unknown; type: string; key?: string }
+export interface MetricsQuery {
+  view: MetricsView;
+  dimensions?: { field: string }[];
+  metrics: { measure: string; aggregation: string }[];
+  filters?: MetricsFilter[];
+  timeDimension?: { granularity: string } | null;
+  orderBy?: { field: string; direction: "asc" | "desc" }[] | null;
+  config?: { bins?: number; row_limit?: number };
+}
+export type MetricsV2Row = Record<string, unknown>;
+
+export function runMetricsQuery(q: MetricsQuery & { fromTimestamp: string; toTimestamp: string }) {
+  return sendJson<{ data: MetricsV2Row[] }>("POST", "/v1/metrics/query", q);
+}
+
+export interface Widget { id?: string; title: string; chartType: "line" | "bar" | "number" | "table"; query: MetricsQuery }
+export interface Dashboard { id: string; name: string; description: string; widgets: Widget[]; createdAt: string; updatedAt: string }
+
+export const getDashboards = () => fetchJson<{ dashboards: Dashboard[] }>("/v1/dashboards");
+export const getDashboard = (id: string) => fetchJson<Dashboard>(`/v1/dashboards/${encodeURIComponent(id)}`);
+export const createDashboard = (b: { name: string; description?: string; widgets?: Widget[] }) => sendJson<Dashboard>("POST", "/v1/dashboards", b);
+export const updateDashboard = (id: string, b: { name?: string; description?: string; widgets?: Widget[] }) =>
+  sendJson<Dashboard>("PUT", `/v1/dashboards/${encodeURIComponent(id)}`, b);
+export const deleteDashboard = (id: string) => sendJson<null>("DELETE", `/v1/dashboards/${encodeURIComponent(id)}`);
+
+export interface AlertRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  query: MetricsQuery;
+  windowMinutes: number;
+  operator: ">" | ">=" | "<" | "<=";
+  threshold: number;
+  channel: "slack" | "webhook";
+  displayUrl: string;
+  hasSecret: boolean;
+  cooldownMinutes: number;
+  state: "ok" | "firing";
+  lastValue: number | null;
+  lastEvaluatedAt: string | null;
+  lastNotifiedAt: string | null;
+}
+export interface AlertEvent {
+  id: string; status: string; value: number | null; threshold: number; delivery: string;
+  httpStatus: number | null; attempts: number; error: string | null; createdAt: string;
+}
+export type AlertInput = Pick<AlertRule, "name" | "query" | "windowMinutes" | "operator" | "threshold" | "channel" | "cooldownMinutes"> & { url: string; secret?: string };
+
+export const getAlerts = () => fetchJson<{ alerts: AlertRule[] }>("/v1/alerts");
+export const createAlert = (b: AlertInput) => sendJson<AlertRule>("POST", "/v1/alerts", b);
+export const updateAlert = (id: string, b: Partial<AlertInput> & { enabled?: boolean }) => sendJson<AlertRule>("PATCH", `/v1/alerts/${encodeURIComponent(id)}`, b);
+export const deleteAlert = (id: string) => sendJson<null>("DELETE", `/v1/alerts/${encodeURIComponent(id)}`);
+export const testAlert = (id: string) => sendJson<{ delivered: boolean; httpStatus: number | null; error: string | null }>("POST", `/v1/alerts/${encodeURIComponent(id)}/test`);
+export const getAlertEvents = (id: string) => fetchJson<{ events: AlertEvent[] }>(`/v1/alerts/${encodeURIComponent(id)}/events`);
+export const evaluateAlertsNow = () => sendJson<{ results: { id: string; value: number | null; state: string; notified: string | null }[] }>("POST", "/v1/alerts/evaluate");

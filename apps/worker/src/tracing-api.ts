@@ -8,6 +8,8 @@
  *   GET  /v1/traces/:id         trace + observation tree + scores
  *   GET  /v1/sessions           sessions (traces grouped by session_id)
  *   GET  /v1/sessions/:id
+ *   GET  /v1/users              users seen in traces (search, rollups); /v1/users/:id
+ *   GET  /v1/traces?search=…&searchType=content   full-text search over ids, names, input / output / metadata
  *   POST /v1/scores             create a score
  *   GET  /v1/scores
  *   GET  /v1/metrics/daily      usage per day × model
@@ -27,6 +29,7 @@ import {
   insertScore,
   listScores,
   listSessions,
+  listUsers,
   listTraces,
   upsertObservation,
   upsertTrace,
@@ -87,7 +90,7 @@ export function isAdminRequest(env: Env, authorization: string | undefined): boo
   return isAdminToken(env, tokenFromAuthHeader(authorization));
 }
 
-for (const path of ["/ingestion", "/otel/*", "/traces", "/traces/*", "/sessions", "/sessions/*", "/scores", "/metrics/*"]) {
+for (const path of ["/ingestion", "/otel/*", "/traces", "/traces/*", "/sessions", "/sessions/*", "/users", "/users/*", "/scores", "/metrics/*"]) {
   tracingApi.use(path, requireToken);
 }
 
@@ -341,10 +344,22 @@ tracingApi.get("/traces", async (c) => {
     tags,
     since: q.since,
     until: q.until,
+    search: q.search,
+    searchContent: (c.req.queries("searchType") ?? []).includes("content"),
     limit: intQuery(q.limit),
     offset: intQuery(q.offset),
   });
   return c.json({ traces });
+});
+
+tracingApi.get("/users", async (c) => {
+  const q = c.req.query();
+  return c.json({ users: await listUsers(c.env, { search: q.search, since: q.since, limit: intQuery(q.limit), offset: intQuery(q.offset) }) });
+});
+
+tracingApi.get("/users/:id", async (c) => {
+  const [user] = await listUsers(c.env, { userId: c.req.param("id"), limit: 1 });
+  return user ? c.json(user) : c.json({ error: "user not found" }, 404);
 });
 
 tracingApi.get("/traces/:id", async (c) => {
