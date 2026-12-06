@@ -309,3 +309,31 @@ export const getModelPrices = () => fetchJson<{ prices: ModelPrice[] }>("/v1/mod
 export const createModelPrice = (body: { modelPattern: string; inputPerMillion: number; outputPerMillion: number; startDate?: string }) =>
   sendJson<{ id: string }>("POST", "/v1/model-prices", body);
 export const deleteModelPrice = (id: string) => sendJson<null>("DELETE", `/v1/model-prices/${encodeURIComponent(id)}`);
+
+// --- prompts (P4) -------------------------------------------------------------
+
+export type PromptChatMessage = { role: string; content: string } | { type: "placeholder"; name: string };
+export interface PromptVersion {
+  id: string; name: string; version: number; type: "text" | "chat"; prompt: string | PromptChatMessage[];
+  config: unknown; labels: string[]; tags: string[]; commitMessage: string | null; createdAt: string; updatedAt: string;
+  [k: string]: unknown;
+}
+export interface PromptMeta {
+  name: string; type: "text" | "chat"; versions: number[]; labels: string[]; tags: string[]; lastUpdatedAt: string;
+  [k: string]: unknown;
+}
+export interface PromptVersionMetrics {
+  version: number; generations: number; medianLatencyMs: number | null; tokensIn: number; tokensOut: number; costUsd: number;
+  scores: Array<{ name: string; median: number; count: number }>; firstSeen: string | null; lastSeen: string | null;
+  [k: string]: unknown;
+}
+const promptPath = (name: string) => `/v1/prompts/${encodeURIComponent(name)}`;
+export const getPrompts = () => fetchJson<{ data: PromptMeta[] }>("/v1/prompts?limit=100");
+export const getPromptVersions = (name: string) => fetchJson<{ versions: PromptVersion[] }>(`${promptPath(name)}/versions`);
+export const getPromptMetrics = (name: string) => fetchJson<{ metrics: PromptVersionMetrics[] }>(`${promptPath(name)}/metrics`);
+export const getResolvedPrompt = (name: string, version: number) => fetchJson<PromptVersion>(`${promptPath(name)}?version=${version}`);
+export const createPromptVersion = (body: {
+  name: string; type: "text" | "chat"; prompt: string | PromptChatMessage[]; config?: unknown; labels?: string[]; tags?: string[]; commitMessage?: string;
+}) => sendJson<PromptVersion>("POST", "/v1/prompts", body);
+export const updatePromptLabels = (name: string, version: number, body: { newLabels?: string[]; removeLabels?: string[] }) =>
+  sendJson<PromptVersion>("PATCH", `${promptPath(name)}/versions/${version}`, body);

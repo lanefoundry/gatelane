@@ -42,11 +42,15 @@
 - [x] Online evaluator 支援 observation-level（`target: "observation"`，依 type / name / model 篩選，變數多 `{{model}}`、`{{type}}`），trace-level 保留；`evaluator_jobs` 改以 (evaluator, trace, observation) 為鍵，既有資料由 migration 搬移
 - [ ] 成本推算仍以 tokens_in / tokens_out 乘單一價格，cache read 等 bucket 尚未分開定價（Langfuse 依 usage key 定價）
 
-### P4 — Prompt 管理
-- [ ] `prompts` 表：name + version（不可變）+ labels（production / staging / 自訂）
-- [ ] API：建立版本、移動 label、依 name+label/version 取用
-- [ ] SDK `getPrompt()`（TS + Py，含快取）；observation 連結 prompt name/version
-- [ ] Dashboard prompt 編輯 / 版本 diff
+### P4 — Prompt 管理 — 完成 2026-12-06，`tests/integration/worker-prompts.test.ts` 7 tests，dashboard 實測
+- [x] `prompts` / `prompt_labels` / `prompt_tags`（migration `0006`）：name + 不可變 version，text / chat（含 placeholder），config、commit message；labels 每個只指向一個版本，`latest` 自動指向最新版
+- [x] Langfuse 相容 API（掛在 `/v1` 與 `/api/public/v2`）：建立版本、取用（預設 `production`，label 不存在回 404 不 fallback，label + version 互斥）、移動 / 移除 label、列表（name / label / tag 篩選、分頁）、刪除（version / label / 全部）
+- [x] Prompt references `@@@langfusePrompt:name=…|version=… / label=…@@@`：讀取時展開（只能引用 text prompt、偵測循環、最多 5 層），回傳 `resolutionGraph`；`resolve=false` 取原文
+- [x] 官方 `@langfuse/client` 6.2.0 直接對 gatelane 建立、取用、compile、升版、刪除（測試涵蓋），SDK 端快取由官方 SDK 提供
+- [x] Observation 連結 prompt name / version（OTLP 與 ingestion 既有欄位），每版本 metrics：generation 數、延遲中位數、tokens、成本、分數中位數
+- [x] Dashboard：Prompts 列表與建立、版本列表、展開後內容、從某版本建立新版、label 管理（升到 production / 回滾）、版本 diff（內容 + config）、每版本用量
+- [ ] gatelane 自己的 TS / Py SDK `getPrompt()`：官方 Langfuse SDK 已可直接用，併入 P6 再決定是否需要
+- [ ] 未做：protected labels（Langfuse EE 功能）、prompt webhooks / GitHub 同步、v3 列表 API
 
 ### P5 — Playground
 - [ ] Worker LLM proxy（用既有 provider 設定）

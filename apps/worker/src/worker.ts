@@ -6,6 +6,7 @@ import { replayApi } from "./replay-api.js";
 import { canaryApi } from "./canary-api.js";
 import { langfuseCompatApi, tracingApi } from "./tracing-api.js";
 import { evalApi } from "./eval-api.js";
+import { promptsApi } from "./prompts-api.js";
 import { runOnlineEvaluators } from "./online-eval.js";
 import { scheduled } from "./scheduled.js";
 
@@ -21,7 +22,9 @@ app.route("/v1", replayApi);
 app.route("/v1", canaryApi);
 app.route("/v1", tracingApi);
 app.route("/v1", evalApi);
+app.route("/v1", promptsApi);
 app.route("/api/public", langfuseCompatApi);
+app.route("/api/public/v2", promptsApi);
 
 export default {
   fetch: app.fetch,

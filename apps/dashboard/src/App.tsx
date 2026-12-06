@@ -16,6 +16,7 @@ import { EvalDatasetsPage, EvalDatasetDetailPage } from "./pages/EvalDatasets";
 import { AnnotationQueuesPage, QueueDetailPage } from "./pages/Annotation";
 import { EvaluatorsPage } from "./pages/Evaluators";
 import { ModelPricesPage } from "./pages/ModelPrices";
+import { PromptsPage, PromptDetailPage } from "./pages/Prompts";
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 1 } },
@@ -35,6 +36,7 @@ function Router() {
   if (path.startsWith("#trace/")) return <TraceDetailPage key={path} id={decodeURIComponent(path.slice(7))} />;
   if (path.startsWith("#session/")) return <SessionDetailPage key={path} id={decodeURIComponent(path.slice(9))} />;
   if (path.startsWith("#eval-dataset/")) return <EvalDatasetDetailPage key={path} name={decodeURIComponent(path.slice(14))} />;
+  if (path.startsWith("#prompt/")) return <PromptDetailPage key={path} name={decodeURIComponent(path.slice(8))} />;
   if (path.startsWith("#queue/")) return <QueueDetailPage key={path} id={decodeURIComponent(path.slice(7))} />;
   if (path === "#traces") return <TracesPage key={hash} query={new URLSearchParams(rawQuery)} />;
 
@@ -45,6 +47,7 @@ function Router() {
     case "#eval-datasets": return <EvalDatasetsPage />;
     case "#annotation": return <AnnotationQueuesPage />;
     case "#evaluators": return <EvaluatorsPage />;
+    case "#prompts": return <PromptsPage />;
     case "#model-prices": return <ModelPricesPage />;
     case "#captures": return <CapturesPage />;
     case "#datasets": return <DatasetsPage />;
