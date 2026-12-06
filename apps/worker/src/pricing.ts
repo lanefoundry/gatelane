@@ -25,14 +25,14 @@ export function builtinPrice(model: string): ModelPrice | undefined {
   return BUILTIN[model] ?? BUILTIN[bare] ?? BUILTIN[base] ?? BUILTIN[undated];
 }
 
-async function customPrice(env: Env, model: string, at: string): Promise<ModelPrice | undefined> {
+async function customPrice(env: Env, projectId: string, model: string, at: string): Promise<ModelPrice | undefined> {
   const { results } = await env.DB.prepare(
     `SELECT model_pattern, input_per_million, output_per_million, cache_read_per_million, cache_write_per_million, start_date
      FROM model_prices
-     WHERE start_date IS NULL OR start_date <= ?
-     ORDER BY COALESCE(start_date, '') DESC, created_at DESC`,
+     WHERE (project_id IS NULL OR project_id = ?) AND (start_date IS NULL OR start_date <= ?)
+     ORDER BY (project_id IS NULL) ASC, COALESCE(start_date, '') DESC, created_at DESC`,
   )
-    .bind(at)
+    .bind(projectId, at)
     .all<{
       model_pattern: string;
       input_per_million: number;
@@ -81,6 +81,7 @@ export async function inferCost(
   model: string,
   usage: { tokensIn: number | null; tokensOut: number | null; details?: Record<string, number> | null },
   at: string,
+  projectId = "default",
 ): Promise<InferredCost | null> {
   const buckets =
     usage.details && Object.keys(usage.details).some((k) => k !== "total")
@@ -89,7 +90,7 @@ export async function inferCost(
         ? null
         : { input: usage.tokensIn ?? 0, output: usage.tokensOut ?? 0 };
   if (!buckets) return null;
-  const price = (await customPrice(env, model, at)) ?? builtinPrice(model);
+  const price = (await customPrice(env, projectId, model, at)) ?? builtinPrice(model);
   if (!price) return null;
   const details: Record<string, number> = {};
   let total = 0;

@@ -64,6 +64,7 @@ export interface Evaluator {
   judgeModel: string | null;
   maxPerRun: number;
   createdAt: string;
+  projectId: string;
 }
 
 type Row = Record<string, unknown>;
@@ -90,6 +91,7 @@ export function rowToEvaluator(r: Row): Evaluator {
     judgeModel: (r.judge_model as string | null) ?? null,
     maxPerRun: Number(r.max_per_run),
     createdAt: String(r.created_at),
+    projectId: String(r.project_id ?? "default"),
   };
 }
 
@@ -249,7 +251,7 @@ export async function classifyText(env: Env, ev: Evaluator, text: string, fetchI
 }
 
 interface Candidate {
-  /** The trace's project: the score is written there (evaluators are instance-wide until M2). */
+  /** The evaluator's (and so the trace's) project: the score is written there. */
   projectId: string;
   traceId: string;
   /** '' for trace-level jobs. */
@@ -274,8 +276,8 @@ const PENDING = (): string => `(j.trace_id IS NULL OR (j.status = 'ERROR' AND j.
 async function candidates(env: Env, ev: Evaluator, since: string, until: string, limit: number): Promise<Candidate[]> {
   const f = ev.filter;
   if (ev.target === "observation") {
-    const clauses = ["o.start_time >= ?", "o.start_time <= ?", PENDING()];
-    const params: unknown[] = [ev.id, since, until];
+    const clauses = ["t.project_id = ?", "o.project_id = ?", "o.start_time >= ?", "o.start_time <= ?", PENDING()];
+    const params: unknown[] = [ev.id, ev.projectId, ev.projectId, since, until];
     if (f.observationType) { clauses.push("o.type = ?"); params.push(f.observationType); }
     if (f.observationName) { clauses.push("o.name = ?"); params.push(f.observationName); }
     if (f.model) { clauses.push("o.model = ?"); params.push(f.model); }
@@ -289,8 +291,8 @@ async function candidates(env: Env, ev: Evaluator, since: string, until: string,
     ).bind(...params, limit).all<{ id: string; trace_id: string; project_id: string }>();
     return results.map((r) => ({ projectId: r.project_id, traceId: r.trace_id, observationId: r.id }));
   }
-  const clauses = ["t.timestamp >= ?", "t.timestamp <= ?", PENDING()];
-  const params: unknown[] = [ev.id, since, until];
+  const clauses = ["t.project_id = ?", "t.timestamp >= ?", "t.timestamp <= ?", PENDING()];
+  const params: unknown[] = [ev.id, ev.projectId, since, until];
   traceFilterClauses(f, clauses, params);
   const { results } = await env.DB.prepare(
     `SELECT t.id, t.project_id FROM traces t
@@ -402,7 +404,7 @@ async function loadSubject(env: Env, c: Candidate): Promise<Record<string, unkno
     if (!trace) throw new Error("trace disappeared");
     return trace;
   }
-  const row = await env.DB.prepare("SELECT * FROM observations WHERE id = ?").bind(c.observationId).first<Row>();
+  const row = await env.DB.prepare("SELECT * FROM observations WHERE id = ? AND project_id = ?").bind(c.observationId, c.projectId).first<Row>();
   if (!row) throw new Error("observation disappeared");
   return rowToObservation(row);
 }

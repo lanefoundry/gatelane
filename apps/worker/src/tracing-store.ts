@@ -208,7 +208,7 @@ export async function upsertObservation(env: Env, projectId: string, o: Observat
   if (costUsd === null && model) {
     // Price each usage bucket (cache reads, cache writes, reasoning) separately.
     const details = parseJson(usageDetails as string | null) as Record<string, number> | null;
-    const inferred = await inferCost(env, model, { tokensIn, tokensOut, details }, startTime);
+    const inferred = await inferCost(env, model, { tokensIn, tokensOut, details }, startTime, projectId);
     if (inferred) {
       costUsd = inferred.total;
       if (costDetails === null) costDetails = JSON.stringify(inferred.details);
@@ -273,6 +273,7 @@ export async function upsertObservation(env: Env, projectId: string, o: Observat
  */
 export async function normalizeScore(
   env: Env,
+  projectId: string,
   s: ScoreInput,
 ): Promise<{ value: number | null; stringValue: string | null; dataType: ScoreDataType }> {
   if (!s.traceId && !s.sessionId) {
@@ -314,7 +315,7 @@ export async function normalizeScore(
   }
 
   if (s.configId) {
-    const cfg = await env.DB.prepare("SELECT * FROM score_configs WHERE id = ?").bind(s.configId).first<Row>();
+    const cfg = await env.DB.prepare("SELECT * FROM score_configs WHERE id = ? AND project_id = ?").bind(s.configId, projectId).first<Row>();
     if (!cfg) throw new ValidationError(`score config "${s.configId}" not found`);
     if (cfg.archived) throw new ValidationError(`score config "${cfg.name}" is archived`);
     if (cfg.data_type !== dataType) throw new ValidationError(`score config "${cfg.name}" expects ${cfg.data_type}, got ${dataType}`);
@@ -331,7 +332,7 @@ export async function normalizeScore(
 }
 
 export async function insertScore(env: Env, projectId: string, s: ScoreInput): Promise<string> {
-  const { value, stringValue, dataType } = await normalizeScore(env, s);
+  const { value, stringValue, dataType } = await normalizeScore(env, projectId, s);
   let id = s.id ?? crypto.randomUUID();
   if (s.id) {
     const owner = await env.DB.prepare("SELECT project_id FROM scores WHERE id = ?").bind(s.id).first<Row>();

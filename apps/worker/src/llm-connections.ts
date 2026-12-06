@@ -11,7 +11,7 @@
 import { Hono } from "hono";
 import { PROVIDER_PRICING } from "@lanefoundry/gatelane-engine/llm";
 import type { Env } from "./types.js";
-import { requireToken } from "./tracing-api.js";
+import { projectOf, requireProject, type AppEnv } from "./auth.js";
 import { ValidationError } from "./tracing-store.js";
 import { EncryptionUnavailable, decryptSecret, encryptSecret } from "./secrets.js";
 import { ADAPTERS, type Adapter, type Connection } from "./llm-chat.js";
@@ -51,8 +51,9 @@ export function modelsFor(r: Row): string[] {
   return [...new Set([...custom, ...defaults])];
 }
 
-export async function loadConnection(env: Env, idOrProvider: string): Promise<{ row: Row; conn: Connection } | null> {
-  const row = await env.DB.prepare("SELECT * FROM llm_connections WHERE id = ? OR provider = ?").bind(idOrProvider, idOrProvider).first<Row>();
+export async function loadConnection(env: Env, projectId: string, idOrProvider: string): Promise<{ row: Row; conn: Connection } | null> {
+  const row = await env.DB.prepare("SELECT * FROM llm_connections WHERE project_id = ? AND (id = ? OR provider = ?)")
+    .bind(projectId, idOrProvider, idOrProvider).first<Row>();
   if (!row) return null;
   const extraHeaders = row.extra_headers_enc ? parse<Record<string, string>>(await decryptSecret(env, String(row.extra_headers_enc)), {}) : {};
   return {
@@ -61,13 +62,13 @@ export async function loadConnection(env: Env, idOrProvider: string): Promise<{ 
   };
 }
 
-export async function listConnections(env: Env): Promise<Row[]> {
-  return (await env.DB.prepare("SELECT * FROM llm_connections ORDER BY provider").all<Row>()).results;
+export async function listConnections(env: Env, projectId: string): Promise<Row[]> {
+  return (await env.DB.prepare("SELECT * FROM llm_connections WHERE project_id = ? ORDER BY provider").bind(projectId).all<Row>()).results;
 }
 
-export const llmConnectionsApi = new Hono<{ Bindings: Env }>();
-llmConnectionsApi.use("/llm-connections", requireToken);
-llmConnectionsApi.use("/llm-connections/*", requireToken);
+export const llmConnectionsApi = new Hono<AppEnv>();
+llmConnectionsApi.use("/llm-connections", requireProject);
+llmConnectionsApi.use("/llm-connections/*", requireProject);
 llmConnectionsApi.onError((err, c) => {
   if (err instanceof EncryptionUnavailable) return c.json({ error: err.message }, 503);
   if (err instanceof ValidationError || err instanceof SyntaxError) return c.json({ error: err.message }, 400);
@@ -77,7 +78,7 @@ llmConnectionsApi.onError((err, c) => {
 llmConnectionsApi.get("/llm-connections", async (c) => {
   const page = Math.max(1, Number(c.req.query("page") ?? 1) || 1);
   const limit = Math.min(100, Math.max(1, Number(c.req.query("limit") ?? 50) || 50));
-  const all = await listConnections(c.env);
+  const all = await listConnections(c.env, projectOf(c));
   const data = all.slice((page - 1) * limit, page * limit).map(toLlmConnection);
   return c.json({ data, meta: { page, limit, totalItems: all.length, totalPages: Math.ceil(all.length / limit) } });
 });
@@ -107,25 +108,26 @@ llmConnectionsApi.put("/llm-connections", async (c) => {
     JSON.stringify(headerKeys), b.config === undefined || b.config === null ? null : JSON.stringify(b.config),
   ];
   await c.env.DB.prepare(
-    `INSERT INTO llm_connections (id, provider, adapter, secret_enc, display_secret, base_url, custom_models, with_default_models, extra_headers_enc, extra_header_keys, config)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT (provider) DO UPDATE SET adapter = excluded.adapter, secret_enc = excluded.secret_enc, display_secret = excluded.display_secret,
+    `INSERT INTO llm_connections (id, project_id, provider, adapter, secret_enc, display_secret, base_url, custom_models, with_default_models, extra_headers_enc, extra_header_keys, config)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (project_id, provider) DO UPDATE SET adapter = excluded.adapter, secret_enc = excluded.secret_enc, display_secret = excluded.display_secret,
        base_url = excluded.base_url, custom_models = excluded.custom_models, with_default_models = excluded.with_default_models,
        extra_headers_enc = excluded.extra_headers_enc, extra_header_keys = excluded.extra_header_keys, config = excluded.config,
        updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
-  ).bind(crypto.randomUUID(), provider, ...params).run();
-  const row = await c.env.DB.prepare("SELECT * FROM llm_connections WHERE provider = ?").bind(provider).first<Row>();
+  ).bind(crypto.randomUUID(), projectOf(c), provider, ...params).run();
+  const row = await c.env.DB.prepare("SELECT * FROM llm_connections WHERE project_id = ? AND provider = ?").bind(projectOf(c), provider).first<Row>();
   return c.json(toLlmConnection(row!));
 });
 
 llmConnectionsApi.delete("/llm-connections/:id", async (c) => {
-  const r = await c.env.DB.prepare("DELETE FROM llm_connections WHERE id = ?").bind(c.req.param("id")).run();
+  const r = await c.env.DB.prepare("DELETE FROM llm_connections WHERE id = ? AND project_id = ?").bind(c.req.param("id"), projectOf(c)).run();
   if (!Number(r.meta?.changes ?? 0)) return c.json({ error: "LLM connection not found" }, 404);
   return c.json({ message: "LLM connection deleted" });
 });
 
 llmConnectionsApi.get("/llm-connections/:id/models", async (c) => {
-  const row = await c.env.DB.prepare("SELECT * FROM llm_connections WHERE id = ? OR provider = ?").bind(c.req.param("id"), c.req.param("id")).first<Row>();
+  const row = await c.env.DB.prepare("SELECT * FROM llm_connections WHERE project_id = ? AND (id = ? OR provider = ?)")
+    .bind(projectOf(c), c.req.param("id"), c.req.param("id")).first<Row>();
   if (!row) return c.json({ error: "LLM connection not found" }, 404);
   return c.json({ models: modelsFor(row) });
 });

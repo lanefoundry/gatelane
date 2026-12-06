@@ -19,9 +19,8 @@
 import { Hono } from "hono";
 import { MockLLMCaller } from "@lanefoundry/gatelane-engine/llm";
 import type { Env } from "./types.js";
-import { requireToken } from "./tracing-api.js";
 import { ValidationError, upsertObservation, upsertTrace } from "./tracing-store.js";
-import { projectOf } from "./auth.js";
+import { projectOf, requireProject, type AppEnv } from "./auth.js";
 import { inferCost } from "./pricing.js";
 import { PromptNotFound, resolveReferences } from "./prompts-store.js";
 import { EncryptionUnavailable } from "./secrets.js";
@@ -32,8 +31,8 @@ import {
   type ToolCall, type ToolChoice, type ToolDef,
 } from "./llm-chat.js";
 
-export const playgroundApi = new Hono<{ Bindings: Env }>();
-playgroundApi.use("/playground/*", requireToken);
+export const playgroundApi = new Hono<AppEnv>();
+playgroundApi.use("/playground/*", requireProject);
 playgroundApi.onError((err, c) => {
   if (err instanceof ValidationError || err instanceof SyntaxError) return c.json({ error: err.message }, 400);
   if (err instanceof PromptNotFound) return c.json({ error: `prompt reference: ${err.message}` }, 400);
@@ -167,7 +166,7 @@ playgroundApi.get("/playground/config", async (c) => {
   const provider = (c.env.GATELANE_JUDGE_PROVIDER || "mock").toLowerCase();
   let connections: { id: string; provider: string; adapter: string; models: string[] }[] = [];
   try {
-    connections = (await listConnections(c.env)).map((r) => ({ id: String(r.id), provider: String(r.provider), adapter: String(r.adapter), models: modelsFor(r) }));
+    connections = (await listConnections(c.env, projectOf(c))).map((r) => ({ id: String(r.id), provider: String(r.provider), adapter: String(r.adapter), models: modelsFor(r) }));
   } catch { /* table missing on an old database */ }
   return c.json({
     provider, defaultModel: c.env.GATELANE_JUDGE_MODEL || null,
@@ -212,7 +211,7 @@ async function finishRun(env: Env, rc: RunContext, result: ChatResult | null, er
   const model = result?.model || rc.req.model;
   const at = new Date(startedAt).toISOString();
   // Price the model the provider reports; fall back to the requested name (e.g. an alias or snapshot not in the table).
-  const price = async (m: string) => (m && details ? inferCost(env, m, { tokensIn: null, tokensOut: null, details }, at) : null);
+  const price = async (m: string) => (m && details ? inferCost(env, m, { tokensIn: null, tokensOut: null, details }, at, rc.projectId) : null);
   const cost = (await price(model)) ?? (model !== rc.req.model ? await price(rc.req.model) : null);
   const tokensIn = details ? Object.entries(details).filter(([k]) => k.startsWith("input")).reduce((a, [, n]) => a + n, 0) : null;
   const tokensOut = details ? Object.entries(details).filter(([k]) => k.startsWith("output")).reduce((a, [, n]) => a + n, 0) : null;
@@ -268,7 +267,7 @@ playgroundApi.post("/playground/run", async (c) => {
   // Prompt references (@@@langfusePrompt:…@@@) are expanded first, so a raw prompt version runs as it would in production.
   const raw = Array.isArray(b.messages)
     ? await Promise.all((b.messages as InMessage[]).map(async (m) =>
-      m && typeof m.content === "string" ? { ...m, content: await resolveReferences(c.env, m.content) } : m))
+      m && typeof m.content === "string" ? { ...m, content: await resolveReferences(c.env, projectOf(c), m.content) } : m))
     : b.messages;
   const messages = compileMessages(raw, stringRecord(b.variables, "variables"), placeholders);
   const tools = checkTools(b.tools);
@@ -291,7 +290,7 @@ playgroundApi.post("/playground/run", async (c) => {
   let conn: Connection | null;
   let providerName: string;
   if (typeof b.provider === "string" && b.provider) {
-    const found = await loadConnection(c.env, b.provider);
+    const found = await loadConnection(c.env, projectOf(c), b.provider);
     if (!found) return c.json({ error: `LLM connection "${b.provider}" not found` }, 400);
     conn = found.conn;
     providerName = String(found.row.provider);

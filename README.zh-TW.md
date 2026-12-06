@@ -97,7 +97,7 @@ const messages = prompt.compile({ question: "Where is my order?" });
 
 prompt API 已用官方 `@langfuse/client` 6.2.0 做過端到端測試（建立、取得、compile、更新 label、刪除）。追蹤寫入已用官方 OpenTelemetry serializer 產生、帶 Langfuse 屬性的 OTLP protobuf 測試過。其他 OTLP exporter 也可以用：送到 `<worker>/v1/otel/v1/traces`，加上 `Authorization: Bearer <token>`。
 
-專案：一個部署可以服務多個應用，和 Langfuse 的專案一樣。每個專案有自己的 traces、scores、dashboards、告警與 API key（`pk-gl-…` / `sk-gl-…`，在 Projects 頁或用 `POST /v1/projects/:id/api-keys` 建立；secret 只顯示一次，DB 只存 SHA-256）。Langfuse SDK 指向 worker，把專案的 key 設成 `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY`，再用 `LANGFUSE_TRACING_ENVIRONMENT` 在專案內區分正式與測試。capture token 與 admin token 是實例層級：沒有用 `X-Gatelane-Project` 指定時寫入 `default` 專案。Prompts、評分、LLM connections 與 gate 功能還沒改成專案範圍，專案 key 呼叫會得到 403（見 `docs/plans/multi-project.md`）。
+專案：一個部署可以服務多個應用，和 Langfuse 的專案一樣。每個專案有自己的 traces、scores、dashboards、告警、prompts、datasets、score configs、annotation queues、evaluators、LLM connections、模型價格與 API key（`pk-gl-…` / `sk-gl-…`，在 Projects 頁或用 `POST /v1/projects/:id/api-keys` 建立；secret 只顯示一次，DB 只存 SHA-256）。Langfuse SDK 指向 worker，把專案的 key 設成 `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY`，再用 `LANGFUSE_TRACING_ENVIRONMENT` 在專案內區分正式與測試。capture token 與 admin token 是實例層級：沒有用 `X-Gatelane-Project` 指定時寫入 `default` 專案。用 admin token 加上 `"shared": true` 新增的模型價格所有專案共用，專案自己的價格優先。gate 功能（captures、canary、replay、OOB、MCP fixtures）維持實例層級，專案 key 呼叫會得到 403（見 `docs/plans/multi-project.md`）。
 
 Protected labels：在 Prompt automations 頁把 `production` 等 label 設為受保護後，只有 `GATELANE_ADMIN_TOKEN` 能設定、移動、移除或刪除它，capture token 會收到 403。admin token 在所有接受 capture token 的地方都能用。
 
