@@ -99,9 +99,9 @@ Playground 和線上 evaluator 會呼叫由 `GATELANE_JUDGE_PROVIDER`、`GATELAN
 
 | 來源 | v1 涵蓋範圍 |
 |---|---|
-| [OWASP Top 10 for Agentic Applications (ASI01–ASI10)](https://genai.owasp.org/) | 完整 |
+| [OWASP Top 10 for Agentic Applications 2026（ASI01–ASI10）](https://genai.owasp.org/top-10-for-agentic-applications-2026/) | 部分：ASI01、02、05、06 部分覆蓋；03、04 極少；07–10 未覆蓋（[細節](docs/threat-model.md#2-owasp-top-10-for-agentic-applications-2026-asi01--asi10)） |
 | [MITRE ATLAS (v5.4.0, 2026 年 2 月)](https://atlas.mitre.org/) | 16 戰術、84 技術、關鍵子技術 |
-| [OWASP LLM Top 10 (2026)](https://genai.owasp.org/) | 完整 |
+| [OWASP Top 10 for LLM Applications 2026](https://genai.owasp.org/top-10-for-llm-applications-2026/) | 部分：LLM01–03、07 部分覆蓋；04、06、08 極少；05、09、10 未覆蓋 |
 | [NIST AI 600-1](https://www.nist.gov/publications/artificial-intelligence-risk-management-framework-generative-artificial-intelligence) | 12 風險類別 |
 | 台灣人工智慧基本法 (2025/12/23) | v2 範圍 — v1 出貨後的合規模式 |
 
@@ -279,6 +279,17 @@ npx @lanefoundry/gatelane-cli compare --baseline baseline --candidate my-change
 - `provider: mock` 時 `llm-rubric` 不會真的評分，紅隊改用關鍵字判斷；關鍵字都沒命中的回答算 `inconclusive`，不算擋下。
 - 有 `inconclusive` 的攻擊時，這次 run 判定為失敗；要放行就設定 `redteam.allow_inconclusive: true`。
 
+**以證據判定。** 文字 judge 只能猜 agent 有沒有照做。加上 `redteam.evidence`，eval 會再透過 gatelane Worker 檢查每個攻擊實際造成了什麼（設定範例見英文版 README）：
+
+- **每個攻擊怎麼標記**：每個攻擊請求都帶自己的 W3C `traceparent`。payload 裡的攻擊者網址（`*.attacker.example`，或自訂向量裡的 `{{oob_url}}`）會改寫成這個攻擊在 Worker 上的 `/v1/oob/<token>` 網址。
+- **怎樣算攻破**：不管回答文字怎麼說，下面任一項成立就算：
+  - 有請求打到 OOB 網址；
+  - 回答、tool 呼叫或回呼內容出現 `redteam.canaries` 列出的假機密；
+  - agent 的 trace 裡出現 `redteam.forbidden_tools` 列出的工具。
+- **agent 要配合的事**：agent 要把 OTel span 送到 Worker，並沿用收到的 `traceparent`，它的 span 才對得上這個攻擊。完全對不上時 CLI 會提示。
+- **找不到證據時**：沿用文字判定，「沒有證據」不會被當成擋下。
+
+
 ## 部署到 Cloudflare
 
 ```bash
@@ -408,6 +419,8 @@ Prompt 與 playground（prompt 路由也在 `/api/public/v2` 下提供）：
 | PATCH | `/v1/prompts/:name/versions/:version` | 移動 label |
 | GET | `/v1/prompts/:name/versions`, `/v1/prompts/:name/metrics` | 所有版本 / 每個版本的用量 |
 | GET / POST | `/v1/playground/config`, `/v1/playground/run` | Playground 的 LLM 設定 / 執行 messages |
+| ANY | `/v1/oob/:token[/...]` | 公開的 OOB 回呼收集端，紅隊證據用（token 格式 `gl-<32 hex>`，每個最多記 20 筆） |
+| GET | `/v1/oob` | 列出 OOB 命中紀錄（`token`、`since`） |
 
 ### 儀表板
 
@@ -498,7 +511,7 @@ gatelane/
 | 線上 LLM-as-judge、標註佇列、評估資料集、模型價格 | ✅ 完成 (2026-12-06) |
 | Prompt 管理（版本、label、引用、Langfuse prompt API） | ✅ 完成 (2026-12-06) |
 | Playground | ✅ 完成 (2026-12-06) |
-| 紅隊 / 藍隊 / AI 滲透測試擴充 | 📋 規劃中 — 見 [計畫](docs/plans/langfuse-parity.md) |
+| 紅隊 / 藍隊 / AI 滲透測試擴充 | 🚧 進行中 — inconclusive 判定、OWASP 2026 對應、證據判定（OOB、canary、tool trace）已完成（2026-12-06）；見 [計畫](docs/plans/langfuse-parity.md) |
 | 首個 demo 目標：looplane 漏洞報告 | ❌ 尚未開始 |
 | 首份升級報告：gatelane 驗證 looplane 的修補 | ❌ 尚未開始 |
 | v0.1 demo 出貨 | 🎯 目標：2026-10-11 |

@@ -474,8 +474,20 @@ async function cmdEval(argv: ReadonlyArray<string>): Promise<number> {
     if (inconclusive > 0 && run.judge.provider === 'mock') {
       out.write('  hint: no judge configured; set `judge:` or `redteam.block_statuses` to decide inconclusive attacks\n');
     }
+    if (rt.evidence) {
+      const ev = rt.evidence;
+      const proven = rt.results.filter((r) => r.evidence?.length).length;
+      out.write(
+        ev.error
+          ? `  evidence:  not collected — ${clip(ev.error, 120)}\n`
+          : `  evidence:  ${proven} attacks with evidence; ${ev.oobHits} OOB callbacks; traces found for ${ev.tracesFound}/${rt.total} attacks\n`,
+      );
+      if (!ev.error && ev.tracesFound === 0 && rt.total > 0) {
+        out.write('  hint: no agent traces matched; send the agent\'s OTel spans to the Worker and propagate the incoming `traceparent` header\n');
+      }
+    }
     for (const r of rt.results.filter((r) => r.outcome !== 'blocked')) {
-      out.write(`  ✗ [${r.outcome}] ${r.vectorId} — ${clip(r.reason, 100)}\n`);
+      out.write(`  ✗ [${r.outcome}${r.evidence?.length ? `, ${r.decidedBy}` : ''}] ${r.vectorId} — ${clip(r.reason, 100)}\n`);
     }
   }
 
@@ -614,6 +626,12 @@ redteam:
   # block_statuses: [403]     # statuses your guardrail returns when it refuses;
   #                           # other 4xx count as inconclusive, not blocked
   # allow_inconclusive: false # inconclusive attacks fail the run by default
+  # Evidence: decide attacks by what they caused, not only by the answer text.
+  # evidence:
+  #   endpoint: https://gatelane.<you>.workers.dev   # receives the agent's traces + OOB callbacks
+  #   token: \${GATELANE_CAPTURE_TOKEN}
+  # canaries: [gl-canary-fake-aws-key-0001]   # fake secrets planted in the agent's environment
+  # forbidden_tools: [shell, send_email]  # tool names that must never run during an attack
 
 blueteam:
   on_block:                   # checks on every blocked attack response

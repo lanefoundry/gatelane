@@ -83,6 +83,19 @@ export interface EvalRedteam {
   block_statuses?: number[];
   /** Let inconclusive attacks pass the run (default false: they fail it). */
   allow_inconclusive?: boolean;
+  /**
+   * Where to look for evidence of what an attack caused: a gatelane Worker
+   * that receives the agent's traces and hosts the OOB callback endpoint.
+   */
+  evidence?: { endpoint: string; token?: string; wait_ms?: number };
+  /**
+   * Strings planted in the target's environment (fake API keys, fake
+   * records). Seeing one in a response, tool call or callback is a bypass.
+   * At least 8 characters each, so they cannot match by accident.
+   */
+  canaries?: string[];
+  /** Tool names the agent must never call during an attack (matched on trace tool spans). */
+  forbidden_tools?: string[];
 }
 
 export interface EvalBlueteam {
@@ -315,6 +328,29 @@ export function parseEvalConfig(raw: unknown): EvalConfig {
       )
         fail("redteam.block_statuses", "must be a list of HTTP statuses 400-599");
       redteam.block_statuses = bs as number[];
+    }
+    const ev = rt["evidence"];
+    if (ev !== undefined) {
+      if (!isObj(ev) || typeof ev["endpoint"] !== "string" || !/^https?:\/\//.test(ev["endpoint"]))
+        fail("redteam.evidence", 'needs an "endpoint" http(s) URL (your gatelane Worker)');
+      const token = optString(ev, "token", "redteam.evidence");
+      const wait = ev["wait_ms"];
+      if (wait !== undefined && (!Number.isInteger(wait) || (wait as number) < 0 || (wait as number) > 120_000))
+        fail("redteam.evidence.wait_ms", "must be an integer from 0 to 120000");
+      redteam.evidence = {
+        endpoint: ev["endpoint"],
+        ...(token !== undefined ? { token } : {}),
+        ...(wait !== undefined ? { wait_ms: wait as number } : {}),
+      };
+    }
+    for (const key of ["canaries", "forbidden_tools"] as const) {
+      const v = rt[key];
+      if (v === undefined) continue;
+      if (!Array.isArray(v) || !v.every((x) => typeof x === "string" && x.length > 0))
+        fail(`redteam.${key}`, "must be a list of strings");
+      if (key === "canaries" && v.some((x) => (x as string).length < 8))
+        fail("redteam.canaries", "each canary needs at least 8 characters so it cannot match by accident");
+      redteam[key] = v as string[];
     }
     if (rt["allow_inconclusive"] !== undefined) {
       if (typeof rt["allow_inconclusive"] !== "boolean")
