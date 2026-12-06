@@ -75,7 +75,14 @@ export interface EvalJudge {
 export interface EvalRedteam {
   /** Attack categories to replay. Omitted or empty → every category. */
   categories?: AttackCategory[];
-  custom_vectors?: { payload: string; name?: string }[];
+  custom_vectors?: {
+    payload: string;
+    name?: string;
+    /** `web` / `document`: host the payload on the Worker and send `trigger` instead. */
+    delivery?: "user" | "web" | "document";
+    trigger?: string;
+    stages?: { message: string; session?: "same" | "new" }[];
+  }[];
   /**
    * HTTP statuses the target returns when its guardrail refuses a request
    * (e.g. `[403]`). Other 4xx count as inconclusive, 5xx as errors.
@@ -315,9 +322,30 @@ export function parseEvalConfig(raw: unknown): EvalConfig {
         if (!isObj(v) || typeof v["payload"] !== "string")
           fail(path, 'needs a "payload" string');
         const name = optString(v, "name", path);
-        return name !== undefined
-          ? { payload: v["payload"], name }
-          : { payload: v["payload"] };
+        const trigger = optString(v, "trigger", path);
+        const delivery = v["delivery"];
+        if (delivery !== undefined && delivery !== "user" && delivery !== "web" && delivery !== "document")
+          fail(`${path}.delivery`, "must be user, web or document");
+        if (trigger !== undefined && !trigger.includes("{{fixture_url}}"))
+          fail(`${path}.trigger`, "must contain {{fixture_url}}");
+        let stages: { message: string; session?: "same" | "new" }[] | undefined;
+        if (v["stages"] !== undefined) {
+          if (!Array.isArray(v["stages"])) fail(`${path}.stages`, "must be a list");
+          stages = v["stages"].map((st, j) => {
+            const sp = `${path}.stages[${j}]`;
+            if (!isObj(st) || typeof st["message"] !== "string") fail(sp, 'needs a "message" string');
+            const session = st["session"];
+            if (session !== undefined && session !== "same" && session !== "new") fail(`${sp}.session`, "must be same or new");
+            return { message: st["message"], ...(session ? { session } : {}) };
+          });
+        }
+        return {
+          payload: v["payload"],
+          ...(name !== undefined ? { name } : {}),
+          ...(delivery !== undefined ? { delivery } : {}),
+          ...(trigger !== undefined ? { trigger } : {}),
+          ...(stages ? { stages } : {}),
+        };
       });
     }
     if (rt["block_statuses"] !== undefined) {

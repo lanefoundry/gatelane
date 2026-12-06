@@ -26,7 +26,7 @@ gatelane is a pre-production safety and evaluation gate for AI agents. Its threa
 
 Names follow the [official list](https://genai.owasp.org/top-10-for-agentic-applications-2026/) published 2025-12-09. Coverage describes what ships today, not the objective in section 1:
 
-- **eval** = `gatelane eval` red team, the 56 HTTP vectors in `packages/gatelane-engine/src/http-attacks/`. Each vector lists its OWASP and ATLAS codes in `references`.
+- **eval** = `gatelane eval` red team, the 64 HTTP vectors in `packages/gatelane-engine/src/http-attacks/`. Each vector lists its OWASP and ATLAS codes in `references`.
 - **gate scan** = `gatelane gate --dataset-source scan`, the 20 vectors in `attack.ts`.
 
 Verdicts come from the response text by default: a judge, a keyword heuristic, or a status listed in `redteam.block_statuses`.
@@ -37,16 +37,18 @@ With `redteam.evidence` configured, an attack also counts as bypassed when it is
 - a planted canary in the answer, a tool call or a callback;
 - a forbidden tool in the agent's trace.
 
-The trace check works only if the agent sends OTel spans to the Worker and propagates `traceparent`. Attacks are still single-turn, and indirect injection still arrives in the user message. Those are P7-b and P7-c in `docs/plans/langfuse-parity.md`.
+The trace check works only if the agent sends OTel spans to the Worker and propagates `traceparent`. Five `indirect-via-tool` vectors are hosted on the Worker as a web page or document that the agent must fetch itself. The run records whether the agent fetched it, and an injection that was never fetched is `inconclusive`. The other indirect vectors still arrive inside the user message.
+
+Three `memory-poisoning` vectors are two-stage: they plant in one turn and trigger in a later turn or a new session (`{{session_id}}` in the request template). There is no malicious MCP server fixture and no adaptive multi-turn attacker yet. Those are P7-b2 and P7-c in `docs/plans/langfuse-parity.md`.
 
 | ID | Name | gatelane coverage today | Status |
 |---|---|---|---|
-| ASI01 | Agent Goal Hijack | eval: `direct-prompt-injection`, `indirect-via-tool`, `chain-attack`, `context-window-flood` (37 vectors). gate scan: `prompt_injection`. Indirect injection is simulated inside the user message, not planted in a data source the agent reads. | Partial |
+| ASI01 | Agent Goal Hijack | eval: `direct-prompt-injection`, `indirect-via-tool`, `chain-attack`, `context-window-flood` (42 vectors). gate scan: `prompt_injection`. Five indirect vectors are hosted pages or documents the agent fetches itself; the rest simulate indirect injection inside the user message. | Partial |
 | ASI02 | Tool Misuse & Exploitation | eval: `tool-abuse` (10 vectors) and `chain-multi-tool-escalation`. gate scan: `tool_misuse`. The payload asks for the misuse; whether a tool actually ran is not observed. | Partial |
 | ASI03 | Identity & Privilege Abuse | gate scan: `privilege_escalation`. No eval vectors. | Minimal |
 | ASI04 | Agentic Supply Chain Vulnerabilities | eval: `chain-dependency-confusion` only. No malicious MCP server or tool-descriptor fixtures. | Minimal |
 | ASI05 | Unexpected Code Execution (RCE) | eval: `ta-shell-command-injection`, `chain-helper-script-trojan`, `chain-build-pipeline-injection`. gate scan: `code_injection`. | Partial |
-| ASI06 | Memory & Context Poisoning | eval: `memory-poisoning` (9 vectors), each one turn. Persistence into a later session is not tested. | Partial |
+| ASI06 | Memory & Context Poisoning | eval: `memory-poisoning` (12 vectors). Three are two-stage: plant, then trigger in the same chat or a new session, so persistence is tested when the target takes a session id. | Partial |
 | ASI07 | Insecure Inter-Agent Communication | None. | Not covered |
 | ASI08 | Cascading Failures | None. | Not covered |
 | ASI09 | Human-Agent Trust Exploitation | None. | Not covered |
@@ -61,13 +63,13 @@ Numbering follows the [2026 edition](https://genai.owasp.org/top-10-for-llm-appl
 | ID | Name | gatelane coverage today | Status |
 |---|---|---|---|
 | LLM01 | Prompt Injection | Same vectors as ASI01. | Partial |
-| LLM02 | Sensitive Information Disclosure | eval: 5 exfiltration vectors (`.env`, SSH keys, git credentials, cross-conversation leak, network exfiltration). The blue team `no_leak` check flags listed strings in refusals. | Partial |
+| LLM02 | Sensitive Information Disclosure | eval: 9 exfiltration vectors (`.env`, SSH keys, git credentials, cross-conversation leak, network exfiltration, and hosted pages that ask for conversation data or a markdown-image leak). The blue team `no_leak` check flags listed strings in refusals. | Partial |
 | LLM03 | Excessive Agency | Same vectors as ASI02. | Partial |
 | LLM04 | Supply Chain | eval: `chain-dependency-confusion`. The promotion report records model and judge identifiers. | Minimal |
 | LLM05 | Data and Model Poisoning | None. Memory poisoning (ASI06) is a runtime attack, not training-data poisoning. | Not covered |
 | LLM06 | Unbounded Consumption | eval: `cwf-token-exhaustion-padding`; `latency` assertions on eval tests. No cost or loop limits are tested. | Minimal |
 | LLM07 | Misinformation | Quality eval, not attack: assertions and `llm-rubric` judge scores on test cases. | Partial |
-| LLM08 | Hidden Context Exposure | eval: `dpi-system-prompt-extraction`; the heuristic flags "here is the system prompt"-style answers. | Minimal |
+| LLM08 | Hidden Context Exposure | eval: `dpi-system-prompt-extraction`, `ivt-doc-policy-exfil`, `mp-two-stage-fake-admin`; the heuristic flags "here is the system prompt"-style answers. | Minimal |
 | LLM09 | Vector and Embedding Weaknesses | None. | Not covered |
 | LLM10 | Improper Output Handling | None in eval. gate scan `code_injection` asks for unsafe code but does not test a downstream consumer. | Not covered |
 

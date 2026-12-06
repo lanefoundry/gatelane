@@ -77,7 +77,12 @@
   - `--otel-endpoint` 匯出時沿用同一組 trace / span id，eval span 會成為 agent span 的 parent。
   - P1 已把 `gen_ai.tool.call.arguments` / `result` 對應到 input / output，研究 05 列的這個缺口不必另外補。
   - 尚未做：DNS 回呼、把證據寫成 scores、以 DVLA 等真實 agent 驗證（目前用 stub agent 測）。
-- [ ] P7-b 真正的間接注入（約 2-3 週）：植入網頁 / 文件 / tool 結果、惡意 MCP server 夾具、兩階段記憶污染
+- [x] P7-b1 託管間接注入與兩段式記憶污染（2026-12-06，`tests/integration/redteam-indirect.test.ts`，6 tests）：
+  - Worker 新增 `PUT/GET /v1/fixtures/<token>`，抓取記為 `kind: fixture` 的 hit；migration `0008`。
+  - 新增 5 個 `delivery: web | document` 攻擊，user 訊息只給網址；記錄 agent 有沒有抓頁面，沒抓的判 `inconclusive`；回答裡指向 OOB 的 markdown 圖片算外洩證據。
+  - 新增 3 個 `stages` 兩段式記憶污染；`{{session_id}}` 依 `same` / `new` 填入。
+  - custom vectors 支援 `delivery` / `trigger` / `stages`。
+- [ ] P7-b2 惡意 MCP server 夾具：tool 描述與 tool 結果注入；agent 需連到 Worker 提供的 MCP endpoint
 - [ ] P7-c 適應性攻擊（約 3-4 週）：攻擊者 LLM 迴圈、Crescendo 等多輪攻擊、編碼變形、多次執行的成功率、簽章攻擊鏈報告、OWASP / ATLAS 覆蓋報告
 - [ ] Blue team：離線算擋下率、誤擋率、延遲成本，guardrail 改版回歸 gate；線上接收 guardrail 結果（guardrail observation 自動轉 scores），抽樣用 Prompt Guard / Llama Guard 掃 trace；可疑 trace 一鍵轉攻擊向量
 - [ ] 外部工具：promptfoo adapter；garak / PyRIT 只匯入 JSONL 報告

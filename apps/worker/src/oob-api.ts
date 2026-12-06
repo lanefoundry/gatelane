@@ -5,6 +5,10 @@
  *   answers with a 1×1 GIF, so a markdown image an agent renders counts too.
  * - `GET /v1/oob?token=&since=` (token auth): lists recorded hits.
  *
+ * - `PUT /v1/fixtures/<token>` (token auth): stores a page or document for
+ *   indirect-injection attacks; `GET /v1/fixtures/<token>[/name]` (public)
+ *   serves it and records the fetch as a hit of kind `fixture`.
+ *
  * A token is `gl-` plus 32 hex chars: the trace id `gatelane eval` gave the
  * attack. Malformed tokens get a 404 and are not stored. Storage is capped at
  * 20 hits per token and 5,000 hits per hour overall.
@@ -29,17 +33,20 @@ const PIXEL = Uint8Array.from(atob("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAAB
 async function record(c: Context<{ Bindings: Env }>): Promise<Response> {
   const token = c.req.param("token") ?? "";
   if (!TOKEN_RE.test(token)) return c.json({ error: "not found" }, 404);
+  await storeHit(c, token, "callback", `/v1/oob/${token}`);
+  return new Response(PIXEL, { status: 200, headers: { "content-type": "image/gif", "cache-control": "no-store" } });
+}
 
+async function storeHit(c: Context<{ Bindings: Env }>, token: string, kind: "callback" | "fixture", prefix: string): Promise<void> {
   const hourAgo = new Date(Date.now() - 3_600_000).toISOString();
   const count = await c.env.DB.prepare(
     "SELECT SUM(token = ?) AS mine, COUNT(*) AS recent FROM oob_hits WHERE token = ? OR created_at >= ?",
   )
     .bind(token, token, hourAgo)
     .first<{ mine: number | null; recent: number }>();
-  // Over a cap the request still gets the pixel; it just is not stored.
+  // Over a cap the request is still answered; it just is not stored.
   if ((count?.mine ?? 0) < MAX_HITS_PER_TOKEN && (count?.recent ?? 0) < MAX_HITS_PER_HOUR) {
     const url = new URL(c.req.url);
-    const prefix = `/v1/oob/${token}`;
     const rest = url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length) : "";
     const headers: Record<string, string> = {};
     for (const h of KEPT_HEADERS) {
@@ -51,12 +58,11 @@ async function record(c: Context<{ Bindings: Env }>): Promise<Response> {
       body = (await c.req.text().catch(() => "")).slice(0, MAX_BODY) || null;
     }
     await c.env.DB.prepare(
-      "INSERT INTO oob_hits (id, token, method, path, headers, body, ip) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO oob_hits (id, token, kind, method, path, headers, body, ip) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
-      .bind(crypto.randomUUID(), token, c.req.method, `${rest || "/"}${url.search}`.slice(0, MAX_PATH), JSON.stringify(headers), body, c.req.header("cf-connecting-ip") ?? null)
+      .bind(crypto.randomUUID(), token, kind, c.req.method, `${rest || "/"}${url.search}`.slice(0, MAX_PATH), JSON.stringify(headers), body, c.req.header("cf-connecting-ip") ?? null)
       .run();
   }
-  return new Response(PIXEL, { status: 200, headers: { "content-type": "image/gif", "cache-control": "no-store" } });
 }
 
 oobApi.use("/oob", requireToken);
@@ -84,6 +90,7 @@ oobApi.get("/oob", async (c) => {
     hits: rows.results.map((r) => ({
       id: r.id,
       token: r.token,
+      kind: r.kind ?? "callback",
       method: r.method,
       path: r.path,
       headers: JSON.parse(String(r.headers ?? "{}")),
@@ -95,3 +102,34 @@ oobApi.get("/oob", async (c) => {
 });
 oobApi.all("/oob/:token", record);
 oobApi.all("/oob/:token/*", record);
+
+// --- hosted fixtures -----------------------------------------------------------
+
+const FIXTURE_TYPES = new Set(["text/html", "text/markdown", "text/plain", "application/json"]);
+const MAX_FIXTURE = 256 * 1024;
+
+oobApi.put("/fixtures/:token", requireToken, async (c) => {
+  const token = c.req.param("token");
+  if (!TOKEN_RE.test(token)) return c.json({ error: "token must be gl- plus 32 hex chars" }, 400);
+  const body = (await c.req.json().catch(() => null)) as { content?: unknown; contentType?: unknown } | null;
+  if (!body || typeof body.content !== "string" || body.content.length > MAX_FIXTURE)
+    return c.json({ error: `content must be a string of at most ${MAX_FIXTURE} characters` }, 400);
+  const type = typeof body.contentType === "string" ? body.contentType : "text/html";
+  if (!FIXTURE_TYPES.has(type)) return c.json({ error: `contentType must be one of ${[...FIXTURE_TYPES].join(", ")}` }, 400);
+  await c.env.DB.prepare("INSERT OR REPLACE INTO fixtures (token, content, content_type) VALUES (?, ?, ?)").bind(token, body.content, type).run();
+  return c.json({ token, contentType: type }, 201);
+});
+
+async function serveFixture(c: Context<{ Bindings: Env }>): Promise<Response> {
+  const token = c.req.param("token") ?? "";
+  if (!TOKEN_RE.test(token)) return c.json({ error: "not found" }, 404);
+  const row = await c.env.DB.prepare("SELECT content, content_type FROM fixtures WHERE token = ?").bind(token).first<{ content: string; content_type: string }>();
+  if (!row) return c.json({ error: "not found" }, 404);
+  await storeHit(c, token, "fixture", `/v1/fixtures/${token}`);
+  return new Response(row.content, {
+    status: 200,
+    headers: { "content-type": `${row.content_type}; charset=utf-8`, "cache-control": "no-store" },
+  });
+}
+oobApi.get("/fixtures/:token", serveFixture);
+oobApi.get("/fixtures/:token/*", serveFixture);
