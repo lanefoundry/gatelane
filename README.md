@@ -95,6 +95,36 @@ const messages = prompt.compile({ question: "Where is my order?" });
 
 The prompt API is tested end to end with the official `@langfuse/client` 6.2.0 (create, get, compile, update labels, delete). Trace ingestion is tested with OTLP protobuf from the official OpenTelemetry serializer carrying Langfuse attributes. Any other OTLP exporter works too: send to `<worker>/v1/otel/v1/traces` with `Authorization: Bearer <token>`.
 
+gatelane's own SDKs trace without extra dependencies. In TS, import from `@lanefoundry/gatelane-sdk/tracing`; in Python, from `gatelane_sdk.tracing`. Both send OTLP to the Worker, or, with `otlpUrl` / `otlp_url` and a Basic auth header, to Langfuse.
+
+```ts
+import { configureTracing, trace, observe, wrapOpenAI } from "@lanefoundry/gatelane-sdk/tracing";
+
+configureTracing({ endpoint: process.env.GATELANE_URL, token: process.env.GATELANE_TOKEN });
+const openai = wrapOpenAI(new OpenAI()); // chat.completions / responses → generations with usage
+const inputFilter = observe(async (q: string) => ({ blocked: /ignore previous/i.test(q) }), { name: "input-filter", asType: "guardrail" });
+
+await trace("support-chat", async () => {
+  if ((await inputFilter(question)).blocked) return "Sorry, I can't help with that.";
+  return (await openai.chat.completions.create({ model: "gpt-5-mini", messages })).choices[0].message.content;
+}, { userId, sessionId });
+```
+
+```python
+from gatelane_sdk.tracing import configure_tracing, trace, observe, wrap_openai
+
+configure_tracing(endpoint=os.environ["GATELANE_URL"], token=os.environ["GATELANE_TOKEN"])
+
+@observe(name="input-filter", as_type="guardrail")
+def input_filter(q): return {"blocked": "ignore previous" in q.lower()}
+
+with trace("support-chat", user_id=user_id, session_id=session_id) as root:
+    ...
+    root.update_trace(output=answer)
+```
+
+Nesting follows the async call stack. Errors mark the observation `ERROR`. Streams are recorded when they finish. A guardrail's output becomes a `guardrail.blocked` score.
+
 The Playground and online evaluators call the LLM configured by `GATELANE_JUDGE_PROVIDER`, `GATELANE_JUDGE_API_KEY`, `GATELANE_JUDGE_MODEL` and `GATELANE_JUDGE_BASE_URL`.
 
 **Blue team in production.**

@@ -49,7 +49,7 @@
 - [x] 官方 `@langfuse/client` 6.2.0 直接對 gatelane 建立、取用、compile、升版、刪除（測試涵蓋），SDK 端快取由官方 SDK 提供
 - [x] Observation 連結 prompt name / version（OTLP 與 ingestion 既有欄位），每版本 metrics：generation 數、延遲中位數、tokens、成本、分數中位數
 - [x] Dashboard：Prompts 列表與建立、版本列表、展開後內容、從某版本建立新版、label 管理（升到 production / 回滾）、版本 diff（內容 + config）、每版本用量
-- [ ] gatelane 自己的 TS / Py SDK `getPrompt()`：官方 Langfuse SDK 已可直接用，併入 P6 再決定是否需要
+- [x] 決定不做 gatelane 自己的 `getPrompt()`（2026-12-06）：官方 Langfuse SDK 已對 `/api/public/v2/prompts` 端到端測試可用，另做一套只會分岔
 - [ ] 未做：protected labels（Langfuse EE 功能）、prompt webhooks / GitHub 同步、v3 列表 API
 
 ### P5 — Playground — 完成 2026-12-06，`tests/integration/worker-playground.test.ts` 6 tests，dashboard 實測
@@ -58,7 +58,7 @@
 - [ ] 未做：可切換多家 provider（Langfuse 的 LLM connections，需加密存放 API key）、tool calling 與 structured output、streaming、run 記錄成 trace
 
 ### P6 — SDK 與文件
-- [ ] TS / Py tracing SDK：`trace()` / `observe()`（含 `asType: "guardrail"`）、OpenAI wrapper，以 OTLP 送出
+- [x] TS / Py tracing SDK（2026-12-06，`tests/integration/sdk-tracing.test.ts` 3 tests、`test_tracing.py` 3 tests）：`trace` / `observe`（含 guardrail）/ `startObservation` / `wrapOpenAI`（含串流），OTLP JSON；Python 輸出已實際送進 Worker 驗證，guardrail 自動產生分數
 - [x] CLI `gatelane eval --otel-endpoint`（2026-12-06，`tests/integration/eval-otel-export.test.ts`）：每個測試案例與紅隊攻擊各一條 trace，OTLP/HTTP JSON、Langfuse 屬性、同一個 run 歸成一個 session；engine 新增 `./eval-otel`。原計畫的 `exportTurnsToOTel` 沒有在 engine exports 裡，CLI 也沒有 `Turn[]` 可送，且 span 之間沒有 parent 連結，故不採用，待決定修正或刪除
 - [x] README（中英）定位更新：不再寫「not an APM」、差異化說法依研究 02 收窄並列出現況限制、新增 Langfuse 相容功能與 API 清單；CHANGELOG `[Unreleased]`
 - [x] `docs/positioning.md` 依研究 02 更正（2026-12-06，PR #9）：市場表、A–E 要素對照、收窄主張、現況限制與威脅兩節

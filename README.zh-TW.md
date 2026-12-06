@@ -95,6 +95,36 @@ const messages = prompt.compile({ question: "Where is my order?" });
 
 prompt API 已用官方 `@langfuse/client` 6.2.0 做過端到端測試（建立、取得、compile、更新 label、刪除）。追蹤寫入已用官方 OpenTelemetry serializer 產生、帶 Langfuse 屬性的 OTLP protobuf 測試過。其他 OTLP exporter 也可以用：送到 `<worker>/v1/otel/v1/traces`，加上 `Authorization: Bearer <token>`。
 
+gatelane 自己的 SDK 不需額外依賴就能追蹤：TS 用 `@lanefoundry/gatelane-sdk/tracing`，Python 用 `gatelane_sdk.tracing`。兩者都以 OTLP 送到 Worker；若設定 `otlpUrl` / `otlp_url` 並加上 Basic auth header，也可以送到 Langfuse。
+
+```ts
+import { configureTracing, trace, observe, wrapOpenAI } from "@lanefoundry/gatelane-sdk/tracing";
+
+configureTracing({ endpoint: process.env.GATELANE_URL, token: process.env.GATELANE_TOKEN });
+const openai = wrapOpenAI(new OpenAI()); // chat.completions / responses → 帶 usage 的 generation
+const inputFilter = observe(async (q: string) => ({ blocked: /ignore previous/i.test(q) }), { name: "input-filter", asType: "guardrail" });
+
+await trace("support-chat", async () => {
+  if ((await inputFilter(question)).blocked) return "抱歉，這個我無法協助。";
+  return (await openai.chat.completions.create({ model: "gpt-5-mini", messages })).choices[0].message.content;
+}, { userId, sessionId });
+```
+
+```python
+from gatelane_sdk.tracing import configure_tracing, trace, observe, wrap_openai
+
+configure_tracing(endpoint=os.environ["GATELANE_URL"], token=os.environ["GATELANE_TOKEN"])
+
+@observe(name="input-filter", as_type="guardrail")
+def input_filter(q): return {"blocked": "ignore previous" in q.lower()}
+
+with trace("support-chat", user_id=user_id, session_id=session_id) as root:
+    ...
+    root.update_trace(output=answer)
+```
+
+巢狀結構跟著 async 呼叫堆疊建立。發生錯誤時，該 observation 會標成 `ERROR`。串流會在結束時記錄。guardrail 的輸出會變成 `guardrail.blocked` 分數。
+
 Playground 和線上 evaluator 會呼叫由 `GATELANE_JUDGE_PROVIDER`、`GATELANE_JUDGE_API_KEY`、`GATELANE_JUDGE_MODEL` 和 `GATELANE_JUDGE_BASE_URL` 設定的 LLM。
 
 **線上藍隊**

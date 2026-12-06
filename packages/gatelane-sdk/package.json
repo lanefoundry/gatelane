@@ -23,6 +23,11 @@
       "import": "./dist/gate.js",
       "source": "./src/gate.ts"
     },
+    "./tracing": {
+      "types": "./dist/tracing.d.ts",
+      "import": "./dist/tracing.js",
+      "source": "./src/tracing.ts"
+    },
     "./dataset": {
       "types": "./dist/dataset.d.ts",
       "import": "./dist/dataset.js",
@@ -69,6 +74,10 @@
       "./gate": {
         "types": "./dist/gate.d.ts",
         "import": "./dist/gate.js"
+      },
+      "./tracing": {
+        "types": "./dist/tracing.d.ts",
+        "import": "./dist/tracing.js"
       },
       "./dataset": {
         "types": "./dist/dataset.d.ts",

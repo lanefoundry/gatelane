@@ -52,6 +52,17 @@ Legend:
 | `promote()` decision | ✓ | · | same as `runGate()` |
 | `rollback()` decision | ✓ | · | same as `runGate()` |
 
+## Tracing
+
+| Surface | JS SDK | Python SDK | Wire format |
+|---|---|---|---|
+| `trace()` | ✓ | ✓ | `POST /v1/otel/v1/traces` (OTLP JSON) |
+| `observe()` (incl. guardrail type) | ✓ | ✓ | same |
+| `configureTracing()` / `configure_tracing()` | ✓ | ✓ | n/a |
+| `startObservation()` / `start_observation()` | ✓ | ✓ | n/a |
+| `wrapOpenAI()` | ✓ | · | n/a |
+| `wrap_openai()` | · | ✓ | n/a |
+
 ## Canary split
 
 | Surface | JS SDK | Python SDK | Wire format |

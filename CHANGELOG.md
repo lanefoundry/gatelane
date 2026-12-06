@@ -150,6 +150,11 @@ stamps it into every `package.json` and into the Python `pyproject.toml`.
     is above `min_delta`.
 
   Canaries without a `rule` keep `metric_drop`.
+- Tracing SDKs: `@lanefoundry/gatelane-sdk/tracing` and
+  `gatelane_sdk.tracing` provide `trace` / `observe` (including
+  `asType: "guardrail"`), `startObservation`, `updateCurrentTrace` and
+  `wrapOpenAI` (chat completions and responses, streaming included). They send
+  OTLP/HTTP JSON to the Worker or to Langfuse.
 - D1 migrations `0003`–`0011`. Apply them before deploying this release.
 - `docs/research/competitive/` — competitive research on Langfuse,
   observability and eval tools, red team, guardrails and AI pentest.
