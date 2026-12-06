@@ -16,6 +16,8 @@ import {
   compare,
   signReport,
   verifyReport,
+  generateSigningKeyPair,
+  signatureKeyId,
   createRunner,
   evaluate,
 } from '../src/index.js';
@@ -220,6 +222,34 @@ describe('signReport / verifyReport', () => {
     const runner = createRunner({ caller: new MockLLMCaller({ quality: 0.9 }), signing_key: SIGNING_KEY });
     const result = await runner({ candidates: ['a'], dataset, judges: ['g1'] });
     expect(await verifyReport(result.report, 'wrong-key-but-also-≥16-chars')).toBe(false);
+  });
+
+  it('signs with Ed25519 so the public key alone verifies', async () => {
+    const pair = await generateSigningKeyPair();
+    const other = await generateSigningKeyPair();
+    const dataset = await makeDataset();
+    const runner = createRunner({ caller: new MockLLMCaller({ quality: 0.9 }), signing_key: pair.privateKey });
+    const { report } = await runner({ candidates: ['a'], dataset, judges: ['g1'] });
+    expect(report.signature).toMatch(/^ed25519:[0-9a-f]{16}:[A-Za-z0-9_-]+$/);
+    expect(signatureKeyId(report.signature)).toBe(pair.keyId);
+    expect(await verifyReport(report, pair.publicKey)).toBe(true);
+    expect(await verifyReport(report, pair.privateKey)).toBe(true);
+    // The same key as a raw `ed25519-pub:` string.
+    const raw = await crypto.subtle.exportKey(
+      'raw',
+      await crypto.subtle.importKey('spki', Uint8Array.from(atob(pair.publicKey.replace(/-----[^-]+-----|\s/g, '')), (c) => c.charCodeAt(0)), { name: 'Ed25519' }, true, ['verify']),
+    );
+    const rawB64 = btoa(String.fromCharCode(...new Uint8Array(raw))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    expect(await verifyReport(report, `ed25519-pub:${rawB64}`)).toBe(true);
+
+    expect(await verifyReport(report, other.publicKey)).toBe(false);
+    expect(await verifyReport({ ...report, dataset_version: 'v999' }, pair.publicKey)).toBe(false);
+    expect(await verifyReport(report, SIGNING_KEY)).toBe(false);
+    expect(await verifyReport({ ...report, signature: report.signature.slice(0, -4) + 'AAAA' }, pair.publicKey)).toBe(false);
+    // An HMAC-signed report is not accepted against a public key.
+    const hmac = await createRunner({ caller: new MockLLMCaller({ quality: 0.9 }), signing_key: SIGNING_KEY })({ candidates: ['a'], dataset, judges: ['g1'] });
+    expect(signatureKeyId(hmac.report.signature)).toBeNull();
+    expect(await verifyReport(hmac.report, pair.publicKey)).toBe(false);
   });
 
   it('throws when signing key is too short', async () => {

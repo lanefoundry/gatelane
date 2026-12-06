@@ -42,13 +42,14 @@ AI 代理可觀測性與評估市場已經整合。Langfuse → ClickHouse、Ari
 「升級閘門」（promotion gate）是借自發佈工程的術語。在 CI/CD 中，「升級」表示將一個建置從一個階段移到下一個（`dev → staging → canary → production`）。「升級閘門」是版本被允許推進之前必須通過的檢查。在 AI 代理時代，被升級的版本可以是新模型、新 prompt、新的代理路由配置或新的工具 schema——閘門需要驗證新版本在凍結的生產流量切片上至少與當前版本一樣好，**且**不會在已知攻擊有效載荷上退化。
 
 > [!NOTE]
-> gatelane 目前的狀態：升級報告用 HMAC-SHA256 簽章，所以驗證者需要同一把密鑰（還不是公鑰或 in-toto 簽章）。canary 的 `traffic_percent` 只是狀態機裡的值，這個 repo 還沒有任何東西依它路由流量；請自行接到你的 gateway 或 feature flag 工具。自動回滾只用單一 `metric_drop` 門檻，沒有序貫檢定，也沒有最小樣本數。
+> gatelane 目前的狀態：用 `gatelane keygen` 產生的金鑰時，升級報告帶 Ed25519 簽章，任何人拿公鑰就能驗證（`gatelane verify`，或對 canonical JSON 用 `openssl pkeyutl -verify`）。HMAC 密鑰仍可使用，但驗證者需要同一把密鑰。目前不是 in-toto attestation。canary 的 `traffic_percent` 只是狀態機裡的值，這個 repo 還沒有任何東西依它路由流量；請自行接到你的 gateway 或 feature flag 工具。自動回滾只用單一 `metric_drop` 門檻，沒有序貫檢定，也沒有最小樣本數。
 
 ## CLI 指令
 
 | 指令 | 功能 |
 |---|---|
 | `gatelane gate` | 升級閘門 — 對資料集重播 candidate、judge 評分、與 baseline 比較並簽署報告 |
+| `gatelane keygen` / `gatelane verify` | 產生 Ed25519 簽章金鑰對；只用公鑰驗證 gate 報告的簽章 |
 | `gatelane freeze-slice` | 將一段時間（`7d`、`24h`、`30d`）的生產捕獲流量凍結為資料集檔案 |
 | `gatelane eval` | 依 YAML 設定直接打已部署 agent 的 HTTP endpoint：測試案例、紅隊、藍隊。加 `--otel-endpoint` 會把每個測試和攻擊各送成一條追蹤，可送到 gatelane Worker、Langfuse 或任何 OTLP 後端 |
 | `gatelane compare` | 比較兩次 `eval` 結果；有測試退步、新被攻破的攻擊或新被誤擋的一般請求時回傳非 0 |
