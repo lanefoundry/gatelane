@@ -14,3 +14,4 @@ export * from './promotion.js';
 export * from './storage.js';
 export * from './storage-fs.js';
 export * from './storage-http.js';
+export * from './canary.js';

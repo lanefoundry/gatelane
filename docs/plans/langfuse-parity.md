@@ -109,8 +109,8 @@
 
 ### P8 — Gate 差異化補強（依研究 02）
 - [x] PromotionReport 非對稱簽章（2026-12-06）：Ed25519（`ed25519:<keyId>:<sig>`），`gatelane keygen` / `verify`，HMAC 保留相容；已用 openssl 獨立驗證
-- [ ] Canary 實際分流（目前流量比例只存在 DB）
-- [ ] 自動 promote / rollback 改用統計檢定與「Δ 需為正」規則，取代單一門檻
+- [x] Canary 實際分流（2026-12-06）：固定雜湊（Worker / TS / Py 同算法）、`/route`、`/proxy/*`、`/samples`、SDK `CanaryRouter`
+- [x] 統計 promote / rollback（2026-12-06，`tests/integration/canary-split.test.ts` 10 tests，dashboard 實測）：Welch 檢定 + O'Brien-Fleming 邊界 + 最小樣本數；promote 需 Δ 信賴區間下界 > `min_delta`（預設 0）；無 `rule` 的 canary 保留 `metric_drop`
 
 ### P9 — 營運面（依研究 01，未排期）
 - [ ] Metrics API v2 與自訂 dashboard、Alerts（Slack / webhook）、全文搜尋、Users 頁

@@ -4,6 +4,7 @@ import type { Env } from "./types.js";
 import { captureEndpoint } from "./capture-endpoint.js";
 import { replayApi } from "./replay-api.js";
 import { canaryApi } from "./canary-api.js";
+import { canarySplitApi } from "./canary-split.js";
 import { langfuseCompatApi, tracingApi } from "./tracing-api.js";
 import { evalApi } from "./eval-api.js";
 import { promptsApi } from "./prompts-api.js";
@@ -22,6 +23,7 @@ app.get("/health", (c) => c.json({ status: "ok" }));
 
 app.route("/v1", captureEndpoint);
 app.route("/v1", replayApi);
+app.route("/v1", canarySplitApi);
 app.route("/v1", canaryApi);
 app.route("/v1", tracingApi);
 app.route("/v1", evalApi);
