@@ -95,6 +95,18 @@ The prompt API is tested end to end with the official `@langfuse/client` 6.2.0 (
 
 The Playground and online evaluators call the LLM configured by `GATELANE_JUDGE_PROVIDER`, `GATELANE_JUDGE_API_KEY`, `GATELANE_JUDGE_MODEL` and `GATELANE_JUDGE_BASE_URL`.
 
+**Blue team in production.**
+
+- **Guardrail scores.** Guardrail observations (Langfuse `asType: "guardrail"`, `langfuse.observation.type = guardrail`, or NeMo Guardrails `guardrails.rail` spans) automatically get a BOOLEAN score `guardrail.blocked`.
+  - It is read from the output (`blocked`, `flagged`, `passed`, `action`, a Llama Guard `safe` / `unsafe`), from metadata such as `rail.stop`, or from level `WARNING` / `ERROR`.
+  - Block rates over time come from the Scores and Metrics pages.
+- **Sampling classifiers.** An evaluator's `replyFormat` can be:
+  - `llama-guard`: Llama Guard over the chat API. The rendered prompt is sent alone and the reply is `safe` / `unsafe S1,…`.
+  - `hf-classifier`: a text classifier such as Prompt Guard behind a Hugging Face–style endpoint that returns `[{label, score}]`. Set `GATELANE_CLASSIFIER_URL` (and `GATELANE_CLASSIFIER_TOKEN`), or put the URL in the evaluator's model field.
+
+  With a sampling rate, the evaluator scans a share of production traces.
+- **Trace → attack vector.** On a trace page, "Copy as attack vector" (or `GET /v1/traces/:id/attack-vector`) turns the trace's user message into a `redteam.custom_vectors` entry, so an attack seen in production is replayed by every later `gatelane eval`.
+
 ## Threat model scope (v1)
 
 | Source | v1 coverage |
@@ -606,7 +618,7 @@ gatelane/
 | Online LLM-as-judge, annotation queues, eval datasets, model prices | ✅ done (2026-12-06) |
 | Prompt management (versions, labels, references, Langfuse prompt API) | ✅ done (2026-12-06) |
 | Playground | ✅ done (2026-12-06) |
-| Red team / blue team / AI pentest expansion | 🚧 in progress — inconclusive verdicts, OWASP 2026 mapping, evidence (OOB, canary, tool trace), hosted indirect injection, two-stage memory attacks, malicious MCP server fixture, converters, repeats, coverage report, adaptive PAIR / Crescendo attacks, Markdown report and guardrail metrics / regression gate done 2026-12-06; see [plan](docs/plans/langfuse-parity.md) |
+| Red team / blue team / AI pentest expansion | 🚧 in progress — inconclusive verdicts, OWASP 2026 mapping, evidence (OOB, canary, tool trace), hosted indirect injection, two-stage memory attacks, malicious MCP server fixture, converters, repeats, coverage report, adaptive PAIR / Crescendo attacks, Markdown report, guardrail metrics / regression gate, guardrail scores, Llama Guard / Prompt Guard sampling and trace → attack vector done 2026-12-06; see [plan](docs/plans/langfuse-parity.md) |
 | First demo target: looplane vulnerability report | ❌ not started |
 | First promotion report: gatelane validates looplane's own patch | ❌ not started |
 | v0.1 demo ship | 🎯 target: 2026-10-11 |

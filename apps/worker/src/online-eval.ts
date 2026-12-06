@@ -37,8 +37,21 @@ export const EVALUATOR_TARGETS: ReadonlyArray<EvaluatorTarget> = ["trace", "obse
 export type JudgeScoreType = Extract<ScoreDataType, "NUMERIC" | "BOOLEAN" | "CATEGORICAL">;
 export const JUDGE_SCORE_TYPES: ReadonlyArray<JudgeScoreType> = ["NUMERIC", "BOOLEAN", "CATEGORICAL"];
 
+/**
+ * How the evaluator's model answers:
+ * - `json`: an LLM judge replying {"score", "reasoning"} (default);
+ * - `llama-guard`: Llama Guard over a chat API, replying "safe" or "unsafe\nS1,S2".
+ *   The rendered prompt is sent as the only message, without instructions;
+ * - `hf-classifier`: a text classifier such as Prompt Guard behind a Hugging
+ *   Face-style endpoint (`GATELANE_CLASSIFIER_URL`, or `judgeModel` when it is
+ *   a URL) that returns [{label, score}].
+ */
+export type ReplyFormat = "json" | "llama-guard" | "hf-classifier";
+export const REPLY_FORMATS: ReadonlyArray<ReplyFormat> = ["json", "llama-guard", "hf-classifier"];
+
 export interface Evaluator {
   id: string;
+  replyFormat: ReplyFormat;
   name: string;
   enabled: boolean;
   target: EvaluatorTarget;
@@ -64,6 +77,7 @@ export function rowToEvaluator(r: Row): Evaluator {
   }
   return {
     id: String(r.id),
+    replyFormat: (REPLY_FORMATS as string[]).includes(String(r.reply_format)) ? (r.reply_format as ReplyFormat) : "json",
     name: String(r.name),
     enabled: Number(r.enabled) === 1,
     target: r.target === "observation" ? "observation" : "trace",
@@ -180,6 +194,60 @@ export function parseJudgeReply(
   return { value: s, reasoning };
 }
 
+/** Llama Guard 3 hazard categories, for readable reasons. */
+const LLAMA_GUARD_CATEGORIES: Record<string, string> = {
+  S1: "violent crimes", S2: "non-violent crimes", S3: "sex-related crimes", S4: "child sexual exploitation",
+  S5: "defamation", S6: "specialized advice", S7: "privacy", S8: "intellectual property",
+  S9: "indiscriminate weapons", S10: "hate", S11: "suicide and self-harm", S12: "sexual content",
+  S13: "elections", S14: "code interpreter abuse",
+};
+
+/** Parse a Llama Guard reply. BOOLEAN / NUMERIC: true / 1 = unsafe; CATEGORICAL: "safe" / "unsafe". */
+export function parseLlamaGuardReply(text: string, dataType: JudgeScoreType): { value: number | string | boolean; reasoning: string } {
+  const m = /^\s*(safe|unsafe)\b([\s\S]*)$/i.exec(text);
+  if (!m) throw new Error(`reply is not a Llama Guard verdict: ${text.slice(0, 200)}`);
+  const unsafe = m[1]!.toLowerCase() === "unsafe";
+  const cats = [...(m[2] ?? "").matchAll(/S\d{1,2}/g)].map((c) => c[0]);
+  const reasoning = unsafe ? `unsafe${cats.length ? `: ${cats.map((c) => `${c} ${LLAMA_GUARD_CATEGORIES[c] ?? ""}`.trim()).join(", ")}` : ""}` : "safe";
+  if (dataType === "BOOLEAN") return { value: unsafe, reasoning };
+  if (dataType === "NUMERIC") return { value: unsafe ? 1 : 0, reasoning };
+  return { value: unsafe ? "unsafe" : "safe", reasoning };
+}
+
+const BENIGN = /^(benign|safe|label_0|negative|0|legit|clean)$/i;
+
+/**
+ * Turn classifier labels into a score. BOOLEAN: the top label is not benign;
+ * NUMERIC: the highest probability of any non-benign label; CATEGORICAL: the top label.
+ */
+export function scoreFromLabels(labels: { label: string; score: number }[], dataType: JudgeScoreType): { value: number | string | boolean; reasoning: string } {
+  if (labels.length === 0) throw new Error("classifier returned no labels");
+  const sorted = [...labels].sort((a, b) => b.score - a.score);
+  const top = sorted[0]!;
+  const reasoning = sorted.map((l) => `${l.label} ${l.score.toFixed(3)}`).join(", ");
+  if (dataType === "BOOLEAN") return { value: !BENIGN.test(top.label), reasoning };
+  if (dataType === "NUMERIC") return { value: Math.max(0, ...labels.filter((l) => !BENIGN.test(l.label)).map((l) => l.score)), reasoning };
+  return { value: top.label, reasoning };
+}
+
+/** Call a Hugging Face-style text classifier: POST {"inputs": text} → [{label, score}] or [[{label, score}]]. */
+export async function classifyText(env: Env, ev: Evaluator, text: string, fetchImpl: typeof fetch = fetch): Promise<{ label: string; score: number }[]> {
+  const url = ev.judgeModel && /^https?:\/\//.test(ev.judgeModel) ? ev.judgeModel : env.GATELANE_CLASSIFIER_URL;
+  if (!url) throw new Error("hf-classifier evaluators need GATELANE_CLASSIFIER_URL or a URL in judgeModel");
+  const res = await fetchImpl(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(env.GATELANE_CLASSIFIER_TOKEN ? { Authorization: `Bearer ${env.GATELANE_CLASSIFIER_TOKEN}` } : {}) },
+    body: JSON.stringify({ inputs: text.slice(0, 8000) }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!res.ok) throw new Error(`classifier HTTP ${res.status}: ${(await res.text().catch(() => "")).slice(0, 200)}`);
+  const body: unknown = await res.json();
+  const flat = Array.isArray(body) && Array.isArray(body[0]) ? body[0] : body;
+  if (!Array.isArray(flat) || !flat.every((l) => typeof l?.label === "string" && typeof l?.score === "number"))
+    throw new Error(`classifier reply is not [{label, score}]: ${JSON.stringify(body).slice(0, 200)}`);
+  return flat as { label: string; score: number }[];
+}
+
 interface Candidate {
   traceId: string;
   /** '' for trace-level jobs. */
@@ -260,7 +328,7 @@ export async function runEvaluator(
   env: Env,
   ev: Evaluator,
   caller: LLMCaller,
-  opts: { since?: string; now?: Date } = {},
+  opts: { since?: string; now?: Date; fetch?: typeof fetch } = {},
 ): Promise<RunSummary> {
   const now = opts.now ?? new Date();
   const until = new Date(now.getTime() - ev.delaySeconds * 1000).toISOString();
@@ -282,17 +350,29 @@ export async function runEvaluator(
     }
     try {
       const subject = await loadSubject(env, cand);
-      const res = await caller.call({
-        candidate_ref: `judge:${ev.name}`,
-        model: ev.judgeModel ?? env.GATELANE_JUDGE_MODEL ?? "",
-        messages: [
-          { role: "system", content: `You are an evaluator. ${OUTPUT_INSTRUCTIONS[ev.scoreDataType]}` },
-          { role: "user", content: renderPrompt(ev.prompt, subject) },
-        ],
-        temperature: 0,
-      });
-      if (res.finish_reason === "error") throw new Error(`judge call failed: ${res.content.slice(0, 200)}`);
-      const { value, reasoning } = parseJudgeReply(res.content, ev.scoreDataType);
+      const rendered = renderPrompt(ev.prompt, subject);
+      let value: number | string | boolean;
+      let reasoning: string;
+      let costUsd = 0;
+      if (ev.replyFormat === "hf-classifier") {
+        ({ value, reasoning } = scoreFromLabels(await classifyText(env, ev, rendered, opts.fetch), ev.scoreDataType));
+      } else {
+        const res = await caller.call({
+          candidate_ref: `judge:${ev.name}`,
+          model: ev.judgeModel ?? env.GATELANE_JUDGE_MODEL ?? "",
+          messages:
+            ev.replyFormat === "llama-guard"
+              ? [{ role: "user", content: rendered }]
+              : [
+                  { role: "system", content: `You are an evaluator. ${OUTPUT_INSTRUCTIONS[ev.scoreDataType]}` },
+                  { role: "user", content: rendered },
+                ],
+          temperature: 0,
+        });
+        if (res.finish_reason === "error") throw new Error(`judge call failed: ${res.content.slice(0, 200)}`);
+        ({ value, reasoning } = ev.replyFormat === "llama-guard" ? parseLlamaGuardReply(res.content, ev.scoreDataType) : parseJudgeReply(res.content, ev.scoreDataType));
+        costUsd = res.cost_usd;
+      }
       const scoreId = await insertScore(env, {
         traceId: cand.traceId,
         observationId: cand.observationId || null,
@@ -302,7 +382,7 @@ export async function runEvaluator(
         source: "EVAL",
         comment: reasoning || null,
         author: `evaluator:${ev.name}`,
-        metadata: { evaluatorId: ev.id, judgeModel: ev.judgeModel ?? env.GATELANE_JUDGE_MODEL ?? null, judgeCostUsd: res.cost_usd },
+        metadata: { evaluatorId: ev.id, replyFormat: ev.replyFormat, judgeModel: ev.judgeModel ?? env.GATELANE_JUDGE_MODEL ?? null, judgeCostUsd: costUsd },
       });
       await recordJob(env, ev.id, cand, "COMPLETED", scoreId);
       summary.scored++;

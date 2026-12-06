@@ -120,7 +120,15 @@ stamps it into every `package.json` and into the Python `pyproject.toml`.
   - `gatelane compare` fails on normal queries the candidate newly blocks,
     and accepts `--max-block-rate-drop <points>` and
     `--max-latency-increase <ms>`.
-- D1 migrations `0003`–`0009`. Apply them before deploying this release.
+- Worker blue team (online):
+  - Guardrail observations get a `guardrail.blocked` score, read from their
+    output, metadata (e.g. NeMo `rail.stop`) or level.
+  - Evaluators accept `replyFormat`: `llama-guard` (Llama Guard verdicts
+    over the chat API) or `hf-classifier` (Prompt Guard style classifiers,
+    `GATELANE_CLASSIFIER_URL` / `GATELANE_CLASSIFIER_TOKEN`).
+  - `GET /v1/traces/:id/attack-vector` and a dashboard button turn a
+    trace's user message into a `redteam.custom_vectors` entry.
+- D1 migrations `0003`–`0010`. Apply them before deploying this release.
 - `docs/research/competitive/` — competitive research on Langfuse,
   observability and eval tools, red team, guardrails and AI pentest.
 

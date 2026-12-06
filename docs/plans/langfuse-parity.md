@@ -97,7 +97,11 @@
   - `gatelane eval --report x.md` 輸出 Markdown 紅隊報告（摘要、覆蓋、成功率、攻擊鏈、證據）。
   - 只用假 LLM 測過；尚未用真實模型驗證攻擊者與 judge 的 prompt。TAP / GOAT 未做。
 - [x] Blue team B1 離線指標與回歸 gate（2026-12-06，`tests/integration/blueteam-metrics.test.ts`，3 tests）：`blueteam.metrics`（擋下率、誤擋率、一般請求與攻擊的 p50 / p95 延遲）、`blueteam.thresholds`；`compare` 抓新增的誤擋，`--max-block-rate-drop`、`--max-latency-increase`
-- [ ] Blue team B2 線上：guardrail observation 自動轉 scores；抽樣用 Prompt Guard / Llama Guard 掃 trace；可疑 trace 一鍵轉攻擊向量
+- [x] Blue team B2 線上（2026-12-06，`tests/integration/blueteam-online.test.ts`，7 tests，dashboard 實測）：
+  - guardrail observation 寫入時自動產生 `guardrail.blocked` BOOLEAN 分數（output / metadata / level 判斷）
+  - evaluator `replyFormat`：`llama-guard`（chat API 回 safe / unsafe）、`hf-classifier`（Prompt Guard 類 `[{label, score}]` endpoint）；migration `0010`
+  - `GET /v1/traces/:id/attack-vector` 與 trace 頁「Copy as attack vector」
+  - 未用真實 Llama Guard / Prompt Guard endpoint 驗證
 - [ ] 外部工具：promptfoo adapter；garak / PyRIT 只匯入 JSONL 報告
 
 ### P8 — Gate 差異化補強（依研究 02）

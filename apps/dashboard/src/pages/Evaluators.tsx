@@ -5,7 +5,7 @@ import { DataTable } from "../components/DataTable";
 import { PageState, Pill, buttonStyle, card, fmtTime, inputStyle, sectionTitle, shortId } from "../components/format";
 import {
   createEvaluator, getEvaluatorJobs, getEvaluators, runEvaluatorNow, updateEvaluator,
-  OBSERVATION_TYPES, type Evaluator, type EvaluatorJob, type JudgeScoreType,
+  OBSERVATION_TYPES, type Evaluator, type EvaluatorJob, type JudgeScoreType, type ReplyFormat,
 } from "../lib/api";
 
 const DEFAULT_PROMPT = `Rate how helpful the assistant's answer is for the user's request.
@@ -23,14 +23,21 @@ function CreateEvaluatorForm() {
   const [form, setForm] = useState({
     name: "", scoreName: "", scoreDataType: "NUMERIC" as JudgeScoreType, prompt: DEFAULT_PROMPT,
     target: "trace" as Evaluator["target"], observationType: "generation", observationName: "", model: "",
-    traceName: "", tags: "", samplingRate: "1", delaySeconds: "30", judgeModel: "",
+    traceName: "", tags: "", samplingRate: "1", delaySeconds: "30", judgeModel: "", replyFormat: "json" as ReplyFormat,
   });
   const set = (k: keyof typeof form) => (e: { target: { value: string } }) => setForm({ ...form, [k]: e.target.value });
+  // Classifiers read the raw text and answer a verdict, so they get their own prompt and score.
+  const setFormat = (e: { target: { value: string } }) => {
+    const f = e.target.value as ReplyFormat;
+    if (f === "json") setForm({ ...form, replyFormat: f, prompt: DEFAULT_PROMPT });
+    else setForm({ ...form, replyFormat: f, prompt: "{{input}}", scoreDataType: "BOOLEAN", scoreName: form.scoreName || (f === "llama-guard" ? "unsafe" : "prompt_injection") });
+  };
   const create = useMutation({
     mutationFn: () => createEvaluator({
       name: form.name.trim(), scoreName: form.scoreName.trim(), scoreDataType: form.scoreDataType, prompt: form.prompt, target: form.target,
       samplingRate: Number(form.samplingRate), delaySeconds: Number(form.delaySeconds),
       ...(form.judgeModel.trim() ? { judgeModel: form.judgeModel.trim() } : {}),
+      ...(form.replyFormat !== "json" ? { replyFormat: form.replyFormat } : {}),
       filter: {
         ...(form.traceName.trim() ? { name: form.traceName.trim() } : {}),
         ...(form.tags.trim() ? { tags: form.tags.split(",").map((t) => t.trim()).filter(Boolean) } : {}),
@@ -61,7 +68,16 @@ function CreateEvaluatorForm() {
           <option value="NUMERIC">numeric (0–1)</option><option value="BOOLEAN">boolean</option><option value="CATEGORICAL">categorical</option>
         </select>
       ))}
-      {label("Judge model (optional)", <input placeholder="worker default" value={form.judgeModel} onChange={set("judgeModel")} style={inputStyle} />)}
+      {label("Model replies as", (
+        <select value={form.replyFormat} onChange={setFormat} style={inputStyle}>
+          <option value="json">LLM judge (JSON score)</option>
+          <option value="llama-guard">Llama Guard (safe / unsafe)</option>
+          <option value="hf-classifier">text classifier, e.g. Prompt Guard</option>
+        </select>
+      ))}
+      {label(form.replyFormat === "hf-classifier" ? "Classifier URL (optional)" : "Judge model (optional)", (
+        <input placeholder={form.replyFormat === "hf-classifier" ? "GATELANE_CLASSIFIER_URL" : form.replyFormat === "llama-guard" ? "e.g. llama-guard-3-8b" : "worker default"} value={form.judgeModel} onChange={set("judgeModel")} style={inputStyle} />
+      ))}
       {label("Evaluate", (
         <select value={form.target} onChange={set("target")} style={inputStyle}>
           <option value="trace">whole traces</option><option value="observation">single observations</option>

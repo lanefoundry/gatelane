@@ -95,6 +95,17 @@ prompt API 已用官方 `@langfuse/client` 6.2.0 做過端到端測試（建立�
 
 Playground 和線上 evaluator 會呼叫由 `GATELANE_JUDGE_PROVIDER`、`GATELANE_JUDGE_API_KEY`、`GATELANE_JUDGE_MODEL` 和 `GATELANE_JUDGE_BASE_URL` 設定的 LLM。
 
+**線上藍隊**
+
+- **Guardrail 分數**：guardrail observation 會自動得到 BOOLEAN 分數 `guardrail.blocked`。
+  - 可辨識的來源：Langfuse `asType: "guardrail"`、`langfuse.observation.type = guardrail`，或 NeMo Guardrails 的 `guardrails.rail` span。
+  - 判斷依據依序是 output（`blocked`、`flagged`、`passed`、`action`、Llama Guard 的 `safe` / `unsafe`）、metadata（例如 `rail.stop`），或 level `WARNING` / `ERROR`。
+  - 擋下率的時間趨勢可在 Scores 與 Metrics 頁查看。
+- **抽樣分類器**：evaluator 的 `replyFormat` 可設為以下兩種。設定抽樣率後，就會掃描一部分線上 trace。
+  - `llama-guard`：透過 chat API 呼叫 Llama Guard，只送填好的 prompt，回覆 `safe` / `unsafe S1,…`。
+  - `hf-classifier`：呼叫 Prompt Guard 這類 Hugging Face 格式的文字分類器（回 `[{label, score}]`）。設定 `GATELANE_CLASSIFIER_URL`（和 `GATELANE_CLASSIFIER_TOKEN`），或把網址填在 evaluator 的模型欄位。
+- **Trace 轉攻擊向量**：trace 頁的「Copy as attack vector」（或 `GET /v1/traces/:id/attack-vector`）會把該 trace 的使用者訊息轉成 `redteam.custom_vectors` 項目，讓線上看到的攻擊在之後每次 `gatelane eval` 都重跑。
+
 ## 威脅模型範圍（v1）
 
 | 來源 | v1 涵蓋範圍 |
@@ -545,7 +556,7 @@ gatelane/
 | 線上 LLM-as-judge、標註佇列、評估資料集、模型價格 | ✅ 完成 (2026-12-06) |
 | Prompt 管理（版本、label、引用、Langfuse prompt API） | ✅ 完成 (2026-12-06) |
 | Playground | ✅ 完成 (2026-12-06) |
-| 紅隊 / 藍隊 / AI 滲透測試擴充 | 🚧 進行中 — inconclusive 判定、OWASP 2026 對應、證據判定（OOB、canary、tool trace）、託管間接注入、兩段式記憶污染、惡意 MCP server 夾具、編碼變形、重複執行、覆蓋報告、PAIR / Crescendo 適應性攻擊、Markdown 報告、guardrail 指標與回歸 gate 已完成（2026-12-06）；見 [計畫](docs/plans/langfuse-parity.md) |
+| 紅隊 / 藍隊 / AI 滲透測試擴充 | 🚧 進行中 — inconclusive 判定、OWASP 2026 對應、證據判定（OOB、canary、tool trace）、託管間接注入、兩段式記憶污染、惡意 MCP server 夾具、編碼變形、重複執行、覆蓋報告、PAIR / Crescendo 適應性攻擊、Markdown 報告、guardrail 指標與回歸 gate、guardrail 分數、Llama Guard / Prompt Guard 抽樣與 trace 轉攻擊向量已完成（2026-12-06）；見 [計畫](docs/plans/langfuse-parity.md) |
 | 首個 demo 目標：looplane 漏洞報告 | ❌ 尚未開始 |
 | 首份升級報告：gatelane 驗證 looplane 的修補 | ❌ 尚未開始 |
 | v0.1 demo 出貨 | 🎯 目標：2026-10-11 |
