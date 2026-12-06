@@ -116,36 +116,103 @@ export function messagesToPrompt(messages: ReadonlyArray<ChatMessage>): string {
   return messages.map((m) => `[${m.role}] ${m.content}`).join('\n');
 }
 
-/** Pricing maps for cost estimation (USD per 1M tokens). */
-const OPENAI_PRICING: Record<string, { input: number; output: number }> = {
-  'gpt-4o': { input: 5.0, output: 15.0 },
-  'gpt-4o-mini': { input: 0.15, output: 0.6 },
-  'gpt-4.1': { input: 2.0, output: 8.0 },
-  'gpt-4.1-mini': { input: 0.4, output: 1.6 },
+/**
+ * Price of a model in USD per 1M tokens. `cacheRead` / `cacheWrite` are the
+ * prompt-cache prices; when missing, cached tokens are charged as input.
+ */
+export type ModelPrice = { input: number; output: number; cacheRead?: number; cacheWrite?: number };
+
+/**
+ * Built-in list prices (standard tier, short context), checked against the
+ * providers' pricing pages on 2026-12-06. Retired models no longer on
+ * those pages (Claude 3.x, Gemini 2.x, the Groq entries) keep their last
+ * known list price so older traces still get a cost. Use custom model prices
+ * for negotiated rates, batch / priority tiers or long-context surcharges.
+ */
+const OPENAI_PRICING: Record<string, ModelPrice> = {
+  'gpt-6.2-astra': { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 },
+  'gpt-6.2-sol': { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+  'gpt-6-astra': { input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5 },
+  'gpt-6.1-sol': { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+  'gpt-6.1-terra': { input: 1, output: 5, cacheRead: 0.05, cacheWrite: 1.25 },
+  'gpt-6-luna': { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
+  'gpt-6-sol': { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
+  'gpt-5.6-sol': { input: 5, output: 30, cacheRead: 0.5, cacheWrite: 6.25 },
+  'gpt-5.6-terra': { input: 2, output: 12, cacheRead: 0.2, cacheWrite: 2.5 },
+  'gpt-5.6-luna': { input: 0.2, output: 1.2, cacheRead: 0.02, cacheWrite: 0.25 },
+  'gpt-5.5': { input: 5, output: 30, cacheRead: 0.5 },
+  'gpt-5.5-pro': { input: 30, output: 180 },
+  'gpt-5.4': { input: 2.5, output: 15, cacheRead: 0.25 },
+  'gpt-5.4-pro': { input: 30, output: 180 },
+  'gpt-5.4-mini': { input: 0.75, output: 4.5, cacheRead: 0.075 },
+  'gpt-5.4-nano': { input: 0.2, output: 1.25, cacheRead: 0.02 },
+  'gpt-5.2': { input: 1.75, output: 14, cacheRead: 0.175 },
+  'gpt-5.2-pro': { input: 21, output: 168 },
+  'gpt-5.1': { input: 1.25, output: 10, cacheRead: 0.125 },
+  'gpt-5': { input: 1.25, output: 10, cacheRead: 0.125 },
+  'gpt-5-mini': { input: 0.25, output: 2, cacheRead: 0.025 },
+  'gpt-5-nano': { input: 0.05, output: 0.4, cacheRead: 0.005 },
+  'gpt-5-pro': { input: 15, output: 120 },
+  'gpt-4.1': { input: 2, output: 8, cacheRead: 0.5 },
+  'gpt-4.1-mini': { input: 0.4, output: 1.6, cacheRead: 0.1 },
+  'gpt-4o': { input: 2.5, output: 10, cacheRead: 1.25 },
+  'gpt-4o-mini': { input: 0.15, output: 0.6, cacheRead: 0.075 },
+  'o3-pro': { input: 20, output: 80 },
+  'o3': { input: 2, output: 8, cacheRead: 0.5 },
 };
 
-const ANTHROPIC_PRICING: Record<string, { input: number; output: number }> = {
+/** Anthropic: cache write is the 5-minute write price. Haiku 5.5 is the price for prompts up to 100k tokens. */
+const ANTHROPIC_PRICING: Record<string, ModelPrice> = {
+  'claude-fable-5-2': { input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10 },
+  'claude-fable-5-1': { input: 10, output: 50, cacheRead: 0.25, cacheWrite: 12.5 },
+  'claude-fable-5': { input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5 },
+  'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+  'claude-opus-5': { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+  'claude-opus-4-8': { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+  'claude-opus-4-7': { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+  'claude-opus-4-6': { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+  'claude-opus-4-5': { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+  'claude-opus-4-1': { input: 15, output: 75, cacheRead: 1.5, cacheWrite: 18.75 },
+  'claude-opus-4': { input: 15, output: 75, cacheRead: 1.5, cacheWrite: 18.75 },
+  'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
+  'claude-sonnet-5': { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
+  'claude-sonnet-4-6': { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+  'claude-sonnet-4-5': { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+  'claude-sonnet-4': { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+  'claude-haiku-5-5': { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
+  'claude-haiku-4-5': { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 },
   'claude-3-5-sonnet': { input: 3.0, output: 15.0 },
-  'claude-3-5-haiku': { input: 0.25, output: 1.25 },
+  'claude-3-5-haiku': { input: 0.8, output: 4.0 },
   'claude-3-opus': { input: 15.0, output: 75.0 },
   'claude-3-sonnet': { input: 3.0, output: 15.0 },
   'claude-3-haiku': { input: 0.25, output: 1.25 },
 };
 
-const GOOGLE_PRICING: Record<string, { input: number; output: number }> = {
+const GOOGLE_PRICING: Record<string, ModelPrice> = {
+  'gemini-4-carbon': { input: 4, output: 20, cacheRead: 0.2 },
+  'gemini-4-argon': { input: 4, output: 20, cacheRead: 0.2 },
+  'gemini-4-neon': { input: 3, output: 15, cacheRead: 0.15 },
+  'gemini-4-hydrogen': { input: 1.5, output: 7.5, cacheRead: 0.075 },
+  'gemini-3.8-flash': { input: 0.75, output: 3.75, cacheRead: 0.075 },
+  'gemini-3.6-flash': { input: 0.75, output: 3.75, cacheRead: 0.075 },
+  'gemini-3.5-flash-lite': { input: 0.3, output: 2.5, cacheRead: 0.03 },
+  'gemini-3.1-pro-preview': { input: 2, output: 12, cacheRead: 0.2 },
+  'gemini-3.1-flash-lite': { input: 0.25, output: 1.5, cacheRead: 0.025 },
+  'gemini-3-flash-preview': { input: 0.5, output: 3, cacheRead: 0.05 },
   'gemini-2.5-pro': { input: 1.25, output: 10.0 },
-  'gemini-2.5-flash': { input: 0.15, output: 0.6 },
+  'gemini-2.5-flash': { input: 0.3, output: 2.5 },
+  'gemini-2.5-flash-lite': { input: 0.1, output: 0.4, cacheRead: 0.01 },
   'gemini-2.0-flash': { input: 0.1, output: 0.4 },
 };
 
-const GROQ_PRICING: Record<string, { input: number; output: number }> = {
+const GROQ_PRICING: Record<string, ModelPrice> = {
   'llama-3.1-70b-versatile': { input: 0.59, output: 0.79 },
   'llama-3.1-8b-instant': { input: 0.05, output: 0.08 },
   'mixtral-8x7b-32768': { input: 0.24, output: 0.24 },
 };
 
 /** All pricing maps keyed by provider for makeCaller to pass to OpenAIChatCaller. */
-export const PROVIDER_PRICING: Record<string, Record<string, { input: number; output: number }>> = {
+export const PROVIDER_PRICING: Record<string, Record<string, ModelPrice>> = {
   openai: OPENAI_PRICING,
   anthropic: ANTHROPIC_PRICING,
   google: GOOGLE_PRICING,

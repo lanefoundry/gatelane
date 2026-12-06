@@ -309,9 +309,9 @@ export const runEvaluatorNow = (id: string, since?: string) =>
   sendJson<{ scored: number; skipped: number; failed: number }>("POST", `/v1/evaluators/${encodeURIComponent(id)}/run`, since ? { since } : {});
 export const getEvaluatorJobs = (id: string) => fetchJson<{ jobs: EvaluatorJob[] }>(`/v1/evaluators/${encodeURIComponent(id)}/jobs`);
 
-export interface ModelPrice { id: string; modelPattern: string; inputPerMillion: number; outputPerMillion: number; startDate: string | null; [k: string]: unknown }
+export interface ModelPrice { id: string; modelPattern: string; inputPerMillion: number; outputPerMillion: number; cacheReadPerMillion: number | null; cacheWritePerMillion: number | null; startDate: string | null; [k: string]: unknown }
 export const getModelPrices = () => fetchJson<{ prices: ModelPrice[] }>("/v1/model-prices");
-export const createModelPrice = (body: { modelPattern: string; inputPerMillion: number; outputPerMillion: number; startDate?: string }) =>
+export const createModelPrice = (body: { modelPattern: string; inputPerMillion: number; outputPerMillion: number; cacheReadPerMillion?: number; cacheWritePerMillion?: number; startDate?: string }) =>
   sendJson<{ id: string }>("POST", "/v1/model-prices", body);
 export const deleteModelPrice = (id: string) => sendJson<null>("DELETE", `/v1/model-prices/${encodeURIComponent(id)}`);
 

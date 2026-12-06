@@ -7,7 +7,7 @@
  */
 import { scoreGuardrailObservation } from "./guardrail-scores.js";
 import type { Env } from "./types.js";
-import { inferCostUsd } from "./pricing.js";
+import { inferCost } from "./pricing.js";
 
 export type ObservationType =
   | "span"
@@ -184,11 +184,19 @@ export async function upsertObservation(env: Env, o: ObservationInput): Promise<
 
   const model = p(o.model, "model");
   const usageDetails = p(toJson(o.usageDetails), "usage_details");
-  const costDetails = p(toJson(o.costDetails), "cost_details");
+  let costDetails = p(toJson(o.costDetails), "cost_details");
   const tokensIn = p(o.tokensIn, "tokens_in");
   const tokensOut = p(o.tokensOut, "tokens_out");
   let costUsd = p(o.costUsd, "cost_usd");
-  if (costUsd === null && model) costUsd = await inferCostUsd(env, model, tokensIn, tokensOut, startTime);
+  if (costUsd === null && model) {
+    // Price each usage bucket (cache reads, cache writes, reasoning) separately.
+    const details = parseJson(usageDetails as string | null) as Record<string, number> | null;
+    const inferred = await inferCost(env, model, { tokensIn, tokensOut, details }, startTime);
+    if (inferred) {
+      costUsd = inferred.total;
+      if (costDetails === null) costDetails = JSON.stringify(inferred.details);
+    }
+  }
 
   await env.DB.prepare(
     `INSERT OR REPLACE INTO observations

@@ -67,8 +67,8 @@ describe("cost inference", () => {
   it("uses the built-in table, and custom prices override it", async () => {
     await seedTraces();
     let t = (await call("GET", "/v1/traces/t1")).json;
-    // gpt-4o built-in: $5 / $15 per 1M tokens
-    expect(t.observations[0].costUsd).toBeCloseTo((1000 * 5 + 500 * 15) / 1e6, 10);
+    // gpt-4o built-in: $2.50 / $10 per 1M tokens
+    expect(t.observations[0].costUsd).toBeCloseTo((1000 * 2.5 + 500 * 10) / 1e6, 10);
 
     expect((await call("POST", "/v1/model-prices", { modelPattern: "^gpt-4o$", inputPerMillion: 1, outputPerMillion: 2 })).status).toBe(201);
     await call("POST", "/v1/ingestion", { batch: [{ type: "generation-create", body: { id: "g2", traceId: "t1", model: "gpt-4o", usage: { input: 1000, output: 1000 } } }] });
@@ -85,6 +85,40 @@ describe("cost inference", () => {
     expect(t.observations.find((o: Json) => o.id === "g4").costUsd).toBeNull();
 
     expect((await call("POST", "/v1/model-prices", { modelPattern: "([", inputPerMillion: 1 })).status).toBe(400);
+  });
+
+  it("prices cache reads, cache writes and reasoning per bucket, for current and dated model names", async () => {
+    await seedTraces();
+    await call("POST", "/v1/ingestion", { batch: [
+      // OpenAI shape: 10k prompt tokens of which 8k cached, 2k completion of which 500 reasoning.
+      { type: "generation-create", body: { id: "c1", traceId: "t1", model: "gpt-5-mini-2025-08-07",
+        usage: { prompt_tokens: 10000, completion_tokens: 2000, prompt_tokens_details: { cached_tokens: 8000 }, completion_tokens_details: { reasoning_tokens: 500 } } } },
+      // Anthropic shape: cache read and cache creation reported next to input.
+      { type: "generation-create", body: { id: "c2", traceId: "t1", model: "claude-sonnet-5-5",
+        usage: { input_tokens: 1000, cache_read_input_tokens: 50000, cache_creation_input_tokens: 4000, output_tokens: 800 } } },
+    ] });
+    const obs = Object.fromEntries((await call("GET", "/v1/traces/t1")).json.observations.map((o: Json) => [o.id, o]));
+    // gpt-5-mini: input $0.25, cached $0.025, output $2 per 1M
+    expect(obs.c1.costUsd).toBeCloseTo((2000 * 0.25 + 8000 * 0.025 + 2000 * 2) / 1e6, 12);
+    expect(obs.c1.costDetails.input).toBeCloseTo(2000 * 0.25e-6, 12);
+    expect(obs.c1.costDetails.input_cached_tokens).toBeCloseTo(8000 * 0.025e-6, 12);
+    expect(obs.c1.costDetails.output_reasoning_tokens).toBeCloseTo(500 * 2e-6, 12);
+    // claude-sonnet-5-5: input $2, cache hit $0.10, 5m cache write $2.50, output $10 per 1M
+    expect(obs.c2.costUsd).toBeCloseTo((1000 * 2 + 50000 * 0.1 + 4000 * 2.5 + 800 * 10) / 1e6, 12);
+
+    // A custom price without cache prices charges cached tokens as input.
+    await call("POST", "/v1/model-prices", { modelPattern: "^claude-sonnet-5-5$", inputPerMillion: 1, outputPerMillion: 1 });
+    await call("POST", "/v1/model-prices", { modelPattern: "^gpt-5-mini", inputPerMillion: 1, outputPerMillion: 1, cacheReadPerMillion: 0.5 });
+    await call("POST", "/v1/ingestion", { batch: [
+      { type: "generation-create", body: { id: "c3", traceId: "t1", model: "claude-sonnet-5-5", usage: { input_tokens: 1000, cache_read_input_tokens: 1000, output_tokens: 1000 } } },
+      { type: "generation-create", body: { id: "c4", traceId: "t1", model: "gpt-5-mini", usage: { prompt_tokens: 2000, completion_tokens: 0, prompt_tokens_details: { cached_tokens: 1000 } } } },
+    ] });
+    const after = Object.fromEntries((await call("GET", "/v1/traces/t1")).json.observations.map((o: Json) => [o.id, o]));
+    expect(after.c3.costUsd).toBeCloseTo(3000 / 1e6, 12);
+    expect(after.c4.costUsd).toBeCloseTo((1000 * 1 + 1000 * 0.5) / 1e6, 12);
+    const prices = (await call("GET", "/v1/model-prices")).json.prices;
+    expect(prices.find((p: Json) => p.modelPattern === "^gpt-5-mini")).toMatchObject({ cacheReadPerMillion: 0.5, cacheWritePerMillion: null });
+    expect((await call("POST", "/v1/model-prices", { modelPattern: "x", cacheReadPerMillion: -1 })).status).toBe(400);
   });
 });
 

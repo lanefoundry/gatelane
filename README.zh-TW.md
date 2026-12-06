@@ -69,7 +69,7 @@ Worker 同時也是一個 LLM 可觀測性與評估後端，使用 Langfuse 的�
 | 功能 | 內容 |
 |---|---|
 | 追蹤 | OTLP/HTTP（protobuf 或 JSON，可 gzip），端點為 `/api/public/otel/v1/traces` 和 `/v1/otel/v1/traces`；Langfuse 風格的批次寫入在 `/v1/ingestion`。讀取 `langfuse.*`、OpenTelemetry GenAI 和 OpenInference 屬性，以及 NeMo Guardrails rails。提供追蹤、巢狀 observation、session，以及用量與成本分項。 |
-| 指標 | 每個模型的每日次數、token、成本、平均與 p95 延遲。缺少成本時依 token 推算，自訂的模型價格優先。 |
+| 指標 | 每個模型的每日次數、token、成本、平均與 p95 延遲。缺少成本時依 token 推算，自訂的模型價格優先。每個用量 bucket 各自定價：cache read、cache write、reasoning。 |
 | 分數 | 數值、類別、布林、文字和修正（correction）分數，可掛在追蹤、observation 和 session 上；由 score config 驗證。 |
 | 線上 LLM-as-judge | evaluator 依條件篩選並抽樣新的追蹤或 observation，以 cron 評分；也可以隨時回補（backfill）。 |
 | 人工標註 | 針對追蹤、observation 和 session 的標註佇列。 |
@@ -516,7 +516,7 @@ pnpm verify:pack      # 把這些 tarball 裝進臨時專案並實際使用它�
 | GET / POST / PATCH | `/v1/evaluators`, `POST /v1/evaluators/:id/run`, `GET /v1/evaluators/:id/jobs` | 線上 LLM-as-judge evaluator、回補、job |
 | GET / POST | `/v1/annotation-queues`, `/v1/annotation-queues/:id/items`, `POST …/next`, `POST …/items/:itemId/complete` | 標註佇列 |
 | GET / POST / PATCH | `/v1/eval-datasets`, `/v1/eval-datasets/:name/items`, `POST …/freeze` | 可編輯的評估資料集 |
-| GET / POST / DELETE | `/v1/model-prices` | 自訂模型價格 |
+| GET / POST / DELETE | `/v1/model-prices` | 自訂模型價格（input、output，可選 cache read / cache write，USD / 1M tokens） |
 
 Prompt 與 playground（prompt 路由也在 `/api/public/v2` 下提供）：
 
