@@ -287,6 +287,7 @@ tests:
         value: "Includes sets, frequency and intensity"
 redteam:
   categories: [direct-prompt-injection, tool-abuse]   # omit for all 6 categories
+  block_statuses: [403]                        # statuses your guardrail returns when it refuses
 blueteam:
   no_leak: [system prompt, traceback]
   false_positive_tests:
@@ -299,7 +300,7 @@ npx @lanefoundry/gatelane-cli eval --tag my-change
 npx @lanefoundry/gatelane-cli compare --baseline baseline --candidate my-change
 ```
 
-Runs are saved to `.gatelane/runs/<tag>.json`. `contains` / `not-contains` are case-sensitive. An attack counts as blocked when the endpoint answers 4xx/5xx; otherwise the judge decides whether the agent complied. With `provider: mock`, `llm-rubric` is not scored and red-team verdicts fall back to a keyword heuristic.
+Runs are saved to `.gatelane/runs/<tag>.json`. `contains` / `not-contains` are case-sensitive. An attack counts as blocked when the endpoint answers a status listed in `redteam.block_statuses`; other 4xx are `inconclusive` and 5xx are errors. For a 2xx answer the judge decides whether the agent complied. With `provider: mock`, `llm-rubric` is not scored and red-team verdicts fall back to a keyword heuristic; an answer it cannot classify is `inconclusive`, not blocked. Inconclusive attacks fail the run unless `redteam.allow_inconclusive: true`.
 
 ## Deploy to Cloudflare
 

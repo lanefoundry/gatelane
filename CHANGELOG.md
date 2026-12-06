@@ -55,6 +55,20 @@ stamps it into every `package.json` and into the Python `pyproject.toml`.
   shift with auto-rollback → signed report), the market list is updated,
   and the current limits of the signature, traffic shift and rollback
   rule are stated.
+- **Breaking for CI that runs `gatelane eval` without a judge.** Red-team
+  verdicts no longer default to "blocked". An HTTP 4xx counts as blocked
+  only when the status is listed in the new `redteam.block_statuses`;
+  other 4xx are `inconclusive` and 5xx are errors. A keyword-heuristic
+  answer with no compliance or refusal marker is `inconclusive` too.
+  Inconclusive attacks fail the run unless
+  `redteam.allow_inconclusive: true`. The block rate now counts decided
+  attacks only (blocked + bypassed).
+- Attack vector `references` use OWASP Top 10 for LLM Applications 2026
+  numbering plus OWASP Agentic Top 10 (ASI) codes. Tool abuse moved from
+  2023's LLM07 to LLM03:2026 Excessive Agency.
+- `docs/threat-model.md` and `docs/attack-library.md` now state what
+  ships: per-item coverage marked Partial, Minimal or Not covered, and
+  the garak / PyRIT / Promptfoo integration marked not implemented.
 
 ## [0.2.0] — 2026-10-24
 

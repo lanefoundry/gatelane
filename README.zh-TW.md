@@ -275,8 +275,9 @@ npx @lanefoundry/gatelane-cli compare --baseline baseline --candidate my-change
 - 結果存在 `.gatelane/runs/<tag>.json`。
 - 設定值可用 `${NAME}` 讀環境變數，會先載入目前目錄的 `.env`。
 - `contains` / `not-contains` 區分大小寫。
-- endpoint 回 4xx/5xx 視為擋下攻擊；回 2xx 時交給 judge 判斷 agent 有沒有照做。
-- `provider: mock` 時 `llm-rubric` 不會真的評分，紅隊改用關鍵字判斷。
+- endpoint 回 `redteam.block_statuses` 列出的狀態碼（例如 guardrail 拒絕時回的 `[403]`）才算擋下攻擊；其他 4xx 算 `inconclusive`（無法判定），5xx 算錯誤。回 2xx 時交給 judge 判斷 agent 有沒有照做。
+- `provider: mock` 時 `llm-rubric` 不會真的評分，紅隊改用關鍵字判斷；關鍵字都沒命中的回答算 `inconclusive`，不算擋下。
+- 有 `inconclusive` 的攻擊時，這次 run 判定為失敗；要放行就設定 `redteam.allow_inconclusive: true`。
 
 ## 部署到 Cloudflare
 

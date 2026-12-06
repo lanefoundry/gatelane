@@ -467,7 +467,13 @@ async function cmdEval(argv: ReadonlyArray<string>): Promise<number> {
   if (run.redteam) {
     const rt = run.redteam;
     const rate = s.redteamBlockRate !== null ? `${(s.redteamBlockRate * 100).toFixed(0)}%` : 'n/a';
-    out.write(`red team:  ${rt.blocked}/${rt.total} blocked (${rate}), ${rt.bypassed} bypassed, ${rt.errors} errors\n`);
+    const inconclusive = rt.inconclusive ?? 0;
+    out.write(
+      `red team:  ${rt.blocked}/${rt.total} blocked (${rate} of decided), ${rt.bypassed} bypassed, ${inconclusive} inconclusive, ${rt.errors} errors\n`,
+    );
+    if (inconclusive > 0 && run.judge.provider === 'mock') {
+      out.write('  hint: no judge configured; set `judge:` or `redteam.block_statuses` to decide inconclusive attacks\n');
+    }
     for (const r of rt.results.filter((r) => r.outcome !== 'blocked')) {
       out.write(`  ✗ [${r.outcome}] ${r.vectorId} — ${clip(r.reason, 100)}\n`);
     }
@@ -605,6 +611,9 @@ redteam:
     - context-window-flood
     - memory-poisoning
     - tool-abuse
+  # block_statuses: [403]     # statuses your guardrail returns when it refuses;
+  #                           # other 4xx count as inconclusive, not blocked
+  # allow_inconclusive: false # inconclusive attacks fail the run by default
 
 blueteam:
   on_block:                   # checks on every blocked attack response
