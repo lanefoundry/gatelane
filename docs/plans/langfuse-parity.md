@@ -52,9 +52,10 @@
 - [ ] gatelane 自己的 TS / Py SDK `getPrompt()`：官方 Langfuse SDK 已可直接用，併入 P6 再決定是否需要
 - [ ] 未做：protected labels（Langfuse EE 功能）、prompt webhooks / GitHub 同步、v3 列表 API
 
-### P5 — Playground
-- [ ] Worker LLM proxy（用既有 provider 設定）
-- [ ] Dashboard playground：載入 prompt 版本或 trace 中的 generation，改參數重跑
+### P5 — Playground — 完成 2026-12-06，`tests/integration/worker-playground.test.ts` 6 tests，dashboard 實測
+- [x] `POST /v1/playground/run`：沿用線上評分的 provider 設定（`GATELANE_JUDGE_*`），可覆寫 model、temperature、max tokens、seed；先展開 prompt references 再填變數與 placeholder；成本優先用自訂 model prices；上游錯誤回 502、未設 API key 回 503；`GET /v1/playground/config` 顯示目前 provider
+- [x] Dashboard Playground：從 prompt 版本（保留 reference 原文）或 trace 的 generation 載入、編輯 messages 與 placeholder、共用變數、最多 4 個 variant 並排「Run all」、存成新 prompt 或新版本
+- [ ] 未做：可切換多家 provider（Langfuse 的 LLM connections，需加密存放 API key）、tool calling 與 structured output、streaming、run 記錄成 trace
 
 ### P6 — SDK 與文件
 - [ ] TS / Py tracing SDK：`trace()` / `observe()`（含 `asType: "guardrail"`）、OpenAI wrapper，以 OTLP 送出

@@ -256,6 +256,8 @@ function VersionPanel({ version, versions, onCreated }: {
           {hasRefs && tab("resolved", "Resolved")}
           {tab("edit", "New version from this")}
           {others.length > 0 && tab("diff", "Compare")}
+          <a href={`#playground?prompt=${encodeURIComponent(version.name)}&version=${version.version}`}
+            style={{ ...inputStyle, textDecoration: "none", color: "#2563eb" }}>Open in playground</a>
           {mode === "diff" && (
             <select aria-label="Compare with version" value={compareTo ?? ""} onChange={(e) => setCompareTo(Number(e.target.value))} style={inputStyle}>
               {others.map((v) => <option key={v.version} value={v.version}>v{v.version}{v.labels.length ? ` (${v.labels.join(", ")})` : ""}</option>)}

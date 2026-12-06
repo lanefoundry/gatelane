@@ -332,8 +332,23 @@ export const getPrompts = () => fetchJson<{ data: PromptMeta[] }>("/v1/prompts?l
 export const getPromptVersions = (name: string) => fetchJson<{ versions: PromptVersion[] }>(`${promptPath(name)}/versions`);
 export const getPromptMetrics = (name: string) => fetchJson<{ metrics: PromptVersionMetrics[] }>(`${promptPath(name)}/metrics`);
 export const getResolvedPrompt = (name: string, version: number) => fetchJson<PromptVersion>(`${promptPath(name)}?version=${version}`);
+export const getRawPrompt = (name: string, version: number) => fetchJson<PromptVersion>(`${promptPath(name)}?version=${version}&resolve=false`);
 export const createPromptVersion = (body: {
   name: string; type: "text" | "chat"; prompt: string | PromptChatMessage[]; config?: unknown; labels?: string[]; tags?: string[]; commitMessage?: string;
 }) => sendJson<PromptVersion>("POST", "/v1/prompts", body);
 export const updatePromptLabels = (name: string, version: number, body: { newLabels?: string[]; removeLabels?: string[] }) =>
   sendJson<PromptVersion>("PATCH", `${promptPath(name)}/versions/${version}`, body);
+
+// --- playground (P5) ------------------------------------------------------------
+
+export type PlaygroundMessage = { role: "system" | "user" | "assistant"; content: string } | { type: "placeholder"; name: string };
+export interface PlaygroundResult {
+  output: string; model: string | null; provider: string; latencyMs: number; tokensIn: number | null; tokensOut: number | null;
+  costUsd: number | null; finishReason: string | null; error: string | null;
+}
+export const getPlaygroundConfig = () =>
+  fetchJson<{ provider: string; defaultModel: string | null; configured: boolean }>("/v1/playground/config");
+export const runPlayground = (body: {
+  messages: PlaygroundMessage[]; variables?: Record<string, string>; placeholders?: Record<string, unknown>;
+  model?: string; temperature?: number; maxTokens?: number;
+}) => sendJson<PlaygroundResult>("POST", "/v1/playground/run", body);

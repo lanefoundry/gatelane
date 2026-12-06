@@ -8,6 +8,7 @@ const NAV_ITEMS = [
   { label: "Metrics", href: "#metrics" },
   { label: "Scores", href: "#scores" },
   { label: "Prompts", href: "#prompts" },
+  { label: "Playground", href: "#playground" },
   { label: "Evaluators", href: "#evaluators" },
   { label: "Annotation", href: "#annotation" },
   { label: "Eval datasets", href: "#eval-datasets" },

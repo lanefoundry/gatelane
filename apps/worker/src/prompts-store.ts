@@ -289,6 +289,13 @@ async function resolvePrompt(env: Env, record: PromptRecord): Promise<PromptReco
   return { ...record, prompt, resolutionGraph: deps.length ? { root, dependencies: deps } : null };
 }
 
+/** Expand prompt references inside free text (used by the playground before a run). */
+export async function resolveReferences(env: Env, text: string): Promise<string> {
+  if (!text.includes("@@@langfusePrompt:")) return text;
+  const inline = { name: "(inline)", version: 0, prompt: text } as PromptRecord;
+  return (await resolvePrompt(env, inline)).prompt as string;
+}
+
 export interface PromptMeta {
   name: string;
   type: PromptType;

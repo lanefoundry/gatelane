@@ -17,6 +17,7 @@ import { AnnotationQueuesPage, QueueDetailPage } from "./pages/Annotation";
 import { EvaluatorsPage } from "./pages/Evaluators";
 import { ModelPricesPage } from "./pages/ModelPrices";
 import { PromptsPage, PromptDetailPage } from "./pages/Prompts";
+import { PlaygroundPage } from "./pages/Playground";
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 1 } },
@@ -38,6 +39,7 @@ function Router() {
   if (path.startsWith("#eval-dataset/")) return <EvalDatasetDetailPage key={path} name={decodeURIComponent(path.slice(14))} />;
   if (path.startsWith("#prompt/")) return <PromptDetailPage key={path} name={decodeURIComponent(path.slice(8))} />;
   if (path.startsWith("#queue/")) return <QueueDetailPage key={path} id={decodeURIComponent(path.slice(7))} />;
+  if (path === "#playground") return <PlaygroundPage key={hash} query={new URLSearchParams(rawQuery)} />;
   if (path === "#traces") return <TracesPage key={hash} query={new URLSearchParams(rawQuery)} />;
 
   switch (path) {

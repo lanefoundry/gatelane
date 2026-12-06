@@ -111,6 +111,10 @@ function ObservationPanel({ o, trace }: { o: Observation; trace: TraceDetail }) 
         </div>
         {o.statusMessage && <div style={{ marginTop: 8, color: o.level === "ERROR" ? "#991b1b" : "#374151", fontSize: 13 }}>{o.statusMessage}</div>}
         <div style={{ marginTop: 12 }}><TraceActions traceId={o.traceId} observationId={o.id} /></div>
+        {o.type === "generation" && (
+          <a href={`#playground?trace=${encodeURIComponent(o.traceId)}&observation=${encodeURIComponent(o.id)}`}
+            style={{ display: "inline-block", marginTop: 8, fontSize: 13, color: "#2563eb" }}>Open in playground →</a>
+        )}
       </div>
       {o.modelParameters != null && (
         <div style={card}><div style={sectionTitle}>Model parameters</div><Payload value={o.modelParameters} /></div>
