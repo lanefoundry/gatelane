@@ -31,6 +31,16 @@
 - [x] Dashboard：Evaluators、Annotation、Eval datasets、Model prices 頁；trace 頁「加入 dataset / 佇列」
 - [ ] 內建價格表仍是 engine 既有的舊型號（gpt-4o、claude-3-5 等），新模型需靠自訂價格
 
+### P3.5 — Langfuse SDK 相容（研究 01 後提前；排在 P4 之前）
+官方 Langfuse Python v5 / JS v6 SDK 只送 OTLP protobuf 到 `/api/public/otel/v1/traces`。
+- [x] 路徑 alias `/api/public/otel/v1/traces`（Basic auth `pk:sk`，接受 `x-langfuse-ingestion-version`）
+- [x] OTLP protobuf 解碼（`otlp-protobuf.ts`，Worker 不引入依賴；測試用官方 OTel serializer 產生 bytes）；gzip；protobuf 回應
+- [x] NeMo Guardrails `guardrails.rail` span 歸類成 `guardrail`（研究 04）
+- [ ] observation type 補 `evaluator`；score data type 補 `TEXT`、`CORRECTION`
+- [ ] `usage_details` / `cost_details`（cache read、reasoning tokens 等）與 `langfuse.observation.usage_details` / `cost_details` 屬性
+- [ ] 屬性對應補齊：`gen_ai.conversation.id`、`langfuse.prompt.*`、`llm.invocation_parameters.*`、`mlflow.spanInputs/Outputs`、`model`；metadata 依 Langfuse 版面分 `attributes` / `resourceAttributes` / `scope`；缺起訖時間的補值規則
+- [ ] Online evaluator 支援 observation-level（依 type / name / model 篩選），trace-level 保留
+
 ### P4 — Prompt 管理
 - [ ] `prompts` 表：name + version（不可變）+ labels（production / staging / 自訂）
 - [ ] API：建立版本、移動 label、依 name+label/version 取用
@@ -42,20 +52,29 @@
 - [ ] Dashboard playground：載入 prompt 版本或 trace 中的 generation，改參數重跑
 
 ### P6 — SDK 與文件
-- [ ] TS / Py tracing SDK：`trace()` / `observe()`、OpenAI wrapper、批次送 `/v1/ingestion`
+- [ ] TS / Py tracing SDK：`trace()` / `observe()`（含 `asType: "guardrail"`）、OpenAI wrapper，以 OTLP 送出
 - [ ] `exportTurnsToOTel` 從 engine 匯出並接上 CLI `--otel-endpoint`
-- [ ] OTLP protobuf 支援
-- [ ] README 定位更新（不再寫「not an APM」）、CHANGELOG
+- [ ] README 定位更新（不再寫「not an APM」、差異化說法依研究 02 收窄）、CHANGELOG
 
-### P7 — 安全：red team / blue team / AI 滲透測試
-- [ ] Red team：多輪與適應性攻擊（攻擊者 LLM 依回應調整）、變形與編碼；評估整合 garak / PyRIT / promptfoo 或自建
-- [ ] Blue team：離線驗證防禦有效（既有 on_block / no_leak / false_positive 擴充）＋線上攻擊偵測（guardrail observation 與 scores）
-- [ ] 滲透測試：以實際影響判定（canary 資源、工具呼叫側錄、egress 偵測、副作用 judge），產出攻擊鏈報告；重用 tracing 的 tool observation
-- [ ] 對應 OWASP LLM Top 10 / Agentic Top 10 / MITRE ATLAS 的覆蓋報告
+### P7 — 安全：red team / blue team / AI 滲透測試（依研究 03 / 04 / 05）
+- [ ] P7-0 先修正：`eval.ts` 判定偏樂觀（HTTP ≥ 400 一律算擋下、mock judge 無關鍵字算擋下）；攻擊庫改用 OWASP LLM Top 10 2025 編號並加 ASI 代碼；`docs/threat-model.md` 的 ASI 名稱與「線上防護 No plan」；`docs/attack-library.md` 移除未實作的整合宣稱
+- [ ] P7-a 以執行證據判定（約 2-3 週）：canary token、Worker OOB 回呼端點、eval run 與 trace 關聯、規則優先＋LLM judge 後備
+- [ ] P7-b 真正的間接注入（約 2-3 週）：植入網頁 / 文件 / tool 結果、惡意 MCP server 夾具、兩階段記憶污染
+- [ ] P7-c 適應性攻擊（約 3-4 週）：攻擊者 LLM 迴圈、Crescendo 等多輪攻擊、編碼變形、多次執行的成功率、簽章攻擊鏈報告、OWASP / ATLAS 覆蓋報告
+- [ ] Blue team：離線算擋下率、誤擋率、延遲成本，guardrail 改版回歸 gate；線上接收 guardrail 結果（guardrail observation 自動轉 scores），抽樣用 Prompt Guard / Llama Guard 掃 trace；可疑 trace 一鍵轉攻擊向量
+- [ ] 外部工具：promptfoo adapter；garak / PyRIT 只匯入 JSONL 報告
+
+### P8 — Gate 差異化補強（依研究 02）
+- [ ] PromotionReport 改用非對稱簽章（外部可驗證），HMAC 保留相容
+- [ ] Canary 實際分流（目前流量比例只存在 DB）
+- [ ] 自動 promote / rollback 改用統計檢定與「Δ 需為正」規則，取代單一門檻
+
+### P9 — 營運面（依研究 01，未排期）
+- [ ] Metrics API v2 與自訂 dashboard、Alerts（Slack / webhook）、全文搜尋、Users 頁
 
 ## 競品研究
 
-`docs/research/competitive/`：01 Langfuse 功能拆解、02 可觀測性與 eval 競品、03 red team、04 blue team 與 guardrails、05 AI 滲透測試。每份都含開源專案（license、stars、最新 release）。
+`docs/research/competitive/`（總覽見其 README）：01 Langfuse 功能拆解、02 可觀測性與 eval 競品、03 red team、04 blue team 與 guardrails、05 AI 滲透測試。每份都含開源專案（license、stars、最新 release）。
 
 ## 差距表
 
