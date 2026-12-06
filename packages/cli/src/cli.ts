@@ -14,7 +14,7 @@
  *                      [--baseline <ref>] [--threshold <n>] [--report <p>]
  *   gatelane freeze-slice --window 7d --output dataset.jsonl \
  *                      --endpoint http://localhost:8787 [--token <capture-token>]
- *   gatelane eval --tag v1 [--config gatelane.yaml]
+ *   gatelane eval --tag v1 [--config gatelane.yaml] [--otel-endpoint <url>]
  *   gatelane compare --baseline v1 --candidate v2
  *   gatelane init [--url <agent-endpoint>]
  *   gatelane --help
@@ -55,6 +55,7 @@ import {
 } from '@lanefoundry/gatelane-engine';
 import { parseEvalConfig, type EvalConfig, type EvalTestCase } from '@lanefoundry/gatelane-engine/eval-config';
 import { compareEvalRuns, runEval, type EvalRun } from '@lanefoundry/gatelane-engine/eval';
+import { exportEvalRun } from '@lanefoundry/gatelane-engine/eval-otel';
 
 const HELP = `gatelane — promotion gate for AI agents
 
@@ -72,6 +73,7 @@ Usage:
                 [--endpoint <worker-url>] [--token <capture-token>]
   gatelane eval --tag <name> [--config gatelane.yaml] [--concurrency <n>]
                 [--runs-dir .gatelane/runs] [--report <path>]
+                [--otel-endpoint <otlp-url>] [--otel-header <Name=value> ...]
       Black-box test a deployed agent endpoint: test cases + red team +
       blue team, from a YAML config. Saves the run under <runs-dir>/<tag>.json.
       Exit 1 if anything failed.
@@ -391,6 +393,16 @@ async function cmdEval(argv: ReadonlyArray<string>): Promise<number> {
   const runsDir = multi['runs-dir']?.[0] ?? DEFAULT_RUNS_DIR;
   const concurrency = Number(multi['concurrency']?.[0] ?? '3');
   const reportPath = multi['report']?.[0];
+  const otelEndpoint = multi['otel-endpoint']?.[0];
+  const otelHeaders: Record<string, string> = {};
+  for (const h of multi['otel-header'] ?? []) {
+    const eq = h.indexOf('=');
+    if (eq <= 0) {
+      process.stderr.write(`error: --otel-header must be Name=value, got ${h}\n`);
+      return 2;
+    }
+    otelHeaders[h.slice(0, eq).trim()] = h.slice(eq + 1).trim();
+  }
 
   if (!tag) {
     process.stderr.write('error: --tag is required (e.g. gatelane eval --tag baseline)\n');
@@ -478,6 +490,16 @@ async function cmdEval(argv: ReadonlyArray<string>): Promise<number> {
   await mkdir(dirname(outPath), { recursive: true });
   await writeFile(outPath, JSON.stringify(run, null, 2), 'utf-8');
   if (reportPath !== undefined) await writeFile(reportPath, JSON.stringify(run, null, 2), 'utf-8');
+
+  if (otelEndpoint !== undefined) {
+    try {
+      const sent = await exportEvalRun(run, { endpoint: otelEndpoint, headers: otelHeaders });
+      out.write(`\nexported ${sent.traces} traces to ${otelEndpoint} (session gatelane-eval:${run.tag}:${run.id})\n`);
+    } catch (err) {
+      // The run is saved; a failed export should not hide its result.
+      process.stderr.write(`warning: ${err instanceof Error ? err.message : String(err)}\n`);
+    }
+  }
 
   out.write(`\n${s.passed ? 'PASS' : 'FAIL'} — saved to ${outPath}\n`);
   return s.passed ? 0 : 1;

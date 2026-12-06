@@ -69,6 +69,10 @@
       "types": "./dist/eval-config.d.ts",
       "import": "./dist/eval-config.js"
     },
+    "./eval-otel": {
+      "types": "./dist/eval-otel.d.ts",
+      "import": "./dist/eval-otel.js"
+    },
     "./http-attacks": {
       "types": "./dist/http-attacks/index.d.ts",
       "import": "./dist/http-attacks/index.js"
