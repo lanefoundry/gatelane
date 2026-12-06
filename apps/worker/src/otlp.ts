@@ -164,13 +164,15 @@ const OPENINFERENCE_KIND: Record<string, ObservationType> = {
 
 const MODEL_KEYS = ["langfuse.observation.model.name", "gen_ai.response.model", "gen_ai.request.model", "llm.model_name"];
 
-function observationType(attrs: Record<string, unknown>): ObservationType {
+function observationType(attrs: Record<string, unknown>, spanName: string | undefined): ObservationType {
   const explicit = str(attrs["langfuse.observation.type"]);
   if (explicit && (OBSERVATION_TYPES as string[]).includes(explicit)) return explicit as ObservationType;
   const gk = str(attrs["gatelane.span_kind"]);
   if (gk && GATELANE_KIND[gk]) return GATELANE_KIND[gk];
   const oi = str(attrs["openinference.span.kind"]);
   if (oi && OPENINFERENCE_KIND[oi.toUpperCase()]) return OPENINFERENCE_KIND[oi.toUpperCase()]!;
+  // NeMo Guardrails: guardrails.rail spans carry rail.type / rail.name / rail.stop / rail.decisions.
+  if (spanName === "guardrails.rail" || attrs["rail.type"] !== undefined) return "guardrail";
   const op = str(attrs["gen_ai.operation.name"]);
   if (op === "execute_tool") return "tool";
   if (op === "invoke_agent" || op === "create_agent") return "agent";
@@ -305,7 +307,7 @@ export function mapOtlpTraces(body: OtlpTraceRequest): OtlpMapResult {
           id: spanId,
           traceId,
           parentObservationId: parentId ?? null,
-          type: observationType(attrs),
+          type: observationType(attrs, span.name),
           name: span.name ?? null,
           startTime,
           endTime: endTime ?? null,

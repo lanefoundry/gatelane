@@ -4,7 +4,7 @@ import type { Env } from "./types.js";
 import { captureEndpoint } from "./capture-endpoint.js";
 import { replayApi } from "./replay-api.js";
 import { canaryApi } from "./canary-api.js";
-import { tracingApi } from "./tracing-api.js";
+import { langfuseCompatApi, tracingApi } from "./tracing-api.js";
 import { evalApi } from "./eval-api.js";
 import { runOnlineEvaluators } from "./online-eval.js";
 import { scheduled } from "./scheduled.js";
@@ -21,6 +21,7 @@ app.route("/v1", replayApi);
 app.route("/v1", canaryApi);
 app.route("/v1", tracingApi);
 app.route("/v1", evalApi);
+app.route("/api/public", langfuseCompatApi);
 
 export default {
   fetch: app.fetch,

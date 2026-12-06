@@ -2,7 +2,8 @@
  * Tracing HTTP API (Langfuse parity, P1).
  *
  *   POST /v1/ingestion          batch events (trace / observation / score)
- *   POST /v1/otel/v1/traces     OTLP/HTTP JSON
+ *   POST /v1/otel/v1/traces     OTLP/HTTP JSON or protobuf
+ *                               (also at /api/public/otel/v1/traces, Langfuse's path)
  *   GET  /v1/traces             list with filters
  *   GET  /v1/traces/:id         trace + observation tree + scores
  *   GET  /v1/sessions           sessions (traces grouped by session_id)
@@ -15,7 +16,7 @@
  * or `Authorization: Basic base64(<any>:<token>)` (the form Langfuse OTel
  * setups send).
  */
-import { Hono, type MiddlewareHandler } from "hono";
+import { Hono, type Handler, type MiddlewareHandler } from "hono";
 import type { Env } from "./types.js";
 import {
   OBSERVATION_TYPES,
@@ -36,6 +37,7 @@ import {
   type TraceInput,
 } from "./tracing-store.js";
 import { mapOtlpTraces, type OtlpTraceRequest } from "./otlp.js";
+import { decodeOtlpTraceRequest } from "./otlp-protobuf.js";
 
 export const tracingApi = new Hono<{ Bindings: Env }>();
 
@@ -228,28 +230,45 @@ tracingApi.post("/ingestion", async (c) => {
 
 // --- OTLP --------------------------------------------------------------------
 
-async function readBody(req: Request): Promise<string> {
+async function readBodyBytes(req: Request): Promise<Uint8Array> {
   const enc = req.headers.get("content-encoding")?.toLowerCase();
   if (enc === "gzip" || enc === "deflate") {
     const stream = req.body?.pipeThrough(new DecompressionStream(enc));
-    return stream ? new Response(stream).text() : "";
+    return stream ? new Uint8Array(await new Response(stream).arrayBuffer()) : new Uint8Array();
   }
-  return req.text();
+  return new Uint8Array(await req.arrayBuffer());
 }
 
-tracingApi.post("/otel/v1/traces", async (c) => {
+/** Encode an `ExportTraceServiceResponse` (empty on full success). */
+function encodeExportResponse(rejected: number, message: string): Uint8Array<ArrayBuffer> {
+  if (rejected === 0) return new Uint8Array();
+  const varint = (v: number) => {
+    const out: number[] = [];
+    while (v > 0x7f) { out.push((v & 0x7f) | 0x80); v = Math.floor(v / 128); }
+    out.push(v);
+    return out;
+  };
+  const msg = new TextEncoder().encode(message);
+  const inner = [0x08, ...varint(rejected), 0x12, ...varint(msg.length), ...msg];
+  return new Uint8Array([0x0a, ...varint(inner.length), ...inner]);
+}
+
+/**
+ * OTLP/HTTP trace export, JSON or protobuf (`application/x-protobuf`), gzip /
+ * deflate. Mounted at `/v1/otel/v1/traces` and at Langfuse's path
+ * `/api/public/otel/v1/traces` so the official Langfuse SDKs can point here.
+ */
+export const otlpTracesHandler: Handler<{ Bindings: Env }> = async (c) => {
   const ct = c.req.header("content-type")?.toLowerCase() ?? "";
-  if (ct.includes("protobuf")) {
-    return c.json(
-      { error: "OTLP protobuf is not supported yet; configure the exporter for http/json (OTEL_EXPORTER_OTLP_PROTOCOL=http/json)" },
-      415,
-    );
-  }
+  const isProtobuf = ct.includes("protobuf");
   let body: OtlpTraceRequest;
   try {
-    body = JSON.parse(await readBody(c.req.raw)) as OtlpTraceRequest;
-  } catch {
-    return c.json({ error: "invalid JSON" }, 400);
+    const bytes = await readBodyBytes(c.req.raw);
+    body = isProtobuf
+      ? decodeOtlpTraceRequest(bytes)
+      : (JSON.parse(new TextDecoder().decode(bytes)) as OtlpTraceRequest);
+  } catch (err) {
+    return c.json({ error: isProtobuf ? `invalid OTLP protobuf: ${String(err)}` : "invalid JSON" }, 400);
   }
   const { traces, observations } = mapOtlpTraces(body);
   let rejected = 0;
@@ -269,13 +288,19 @@ tracingApi.post("/otel/v1/traces", async (c) => {
       messages.push(String(err));
     }
   }
-  return c.json(
-    rejected > 0
-      ? { partialSuccess: { rejectedSpans: rejected, errorMessage: messages.slice(0, 5).join("; ") } }
-      : { partialSuccess: {} },
-    200,
-  );
-});
+  const errorMessage = messages.slice(0, 5).join("; ");
+  if (isProtobuf) {
+    return c.body(encodeExportResponse(rejected, errorMessage), 200, { "content-type": "application/x-protobuf" });
+  }
+  return c.json(rejected > 0 ? { partialSuccess: { rejectedSpans: rejected, errorMessage } } : { partialSuccess: {} }, 200);
+};
+
+tracingApi.post("/otel/v1/traces", otlpTracesHandler);
+
+/** Langfuse-compatible paths, mounted at `/api/public`. */
+export const langfuseCompatApi = new Hono<{ Bindings: Env }>();
+langfuseCompatApi.use("/otel/*", requireToken);
+langfuseCompatApi.post("/otel/v1/traces", otlpTracesHandler);
 
 // --- reads -------------------------------------------------------------------
 

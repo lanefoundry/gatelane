@@ -4,6 +4,11 @@ import worker from "../../apps/worker/src/worker.js";
 import { mapOtlpTraces, normalizeId } from "../../apps/worker/src/otlp.js";
 import { buildTree } from "../../apps/worker/src/tracing-store.js";
 import { createD1 } from "../helpers/d1-sqlite.js";
+import { decodeOtlpTraceRequest } from "../../apps/worker/src/otlp-protobuf.js";
+import { context as otelContext, trace as otelTrace, SpanStatusCode } from "@opentelemetry/api";
+import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
+import { ProtobufTraceSerializer } from "@opentelemetry/otlp-transformer";
+import { resourceFromAttributes } from "@opentelemetry/resources";
 
 const TOKEN = "test-token";
 const MIGRATIONS = join(__dirname, "../../apps/worker/migrations");
@@ -242,9 +247,122 @@ describe("OTLP", () => {
     expect(observations[0]!.metadata).not.toHaveProperty("gen_ai.tool.call.arguments");
   });
 
-  it("returns 415 for protobuf", async () => {
-    const res = await call("POST", "/v1/otel/v1/traces", undefined, { "content-type": "application/x-protobuf" });
-    expect(res.status).toBe(415);
+  it("classifies NeMo Guardrails rail spans as guardrail observations", () => {
+    const { observations } = mapOtlpTraces({
+      resourceSpans: [{ scopeSpans: [{ spans: [{
+        traceId, spanId: "3333333333333333", name: "guardrails.rail",
+        startTimeUnixNano: ns("2026-12-02T10:00:00.000Z"),
+        attributes: [
+          { key: "rail.type", value: { stringValue: "input" } },
+          { key: "rail.name", value: { stringValue: "self check input" } },
+          { key: "rail.stop", value: { boolValue: true } },
+        ],
+      }] }] }],
+    });
+    expect(observations[0]).toMatchObject({ type: "guardrail" });
+    expect(observations[0]!.metadata).toMatchObject({ "rail.name": "self check input", "rail.stop": true });
+  });
+
+});
+
+describe("OTLP protobuf (official OTel serializer)", () => {
+  /** Spans produced by the real OTel SDK, encoded with the same serializer the protobuf exporter uses. */
+  function exportBytes(): Uint8Array {
+    const exporter = new InMemorySpanExporter();
+    const provider = new BasicTracerProvider({
+      resource: resourceFromAttributes({ "service.name": "chat-app", "deployment.environment": "prod" }),
+      spanProcessors: [new SimpleSpanProcessor(exporter)],
+    });
+    const tracer = provider.getTracer("langfuse-sdk", "5.0.0");
+    const root = tracer.startSpan("handle-request", {
+      attributes: {
+        "langfuse.trace.name": "support-chat",
+        "langfuse.user.id": "u-9",
+        "langfuse.session.id": "s-9",
+        "langfuse.trace.tags": ["beta", "eu"],
+        "langfuse.observation.input": JSON.stringify({ q: "refund?" }),
+      },
+    });
+    const gen = tracer.startSpan(
+      "llm-call",
+      {
+        attributes: {
+          "langfuse.observation.type": "generation",
+          "gen_ai.request.model": "gpt-4o",
+          "gen_ai.usage.input_tokens": 1000,
+          "gen_ai.usage.output_tokens": 200,
+          "gen_ai.request.temperature": 0.2,
+          "langfuse.observation.output": "Refunds take 5 days.",
+        },
+      },
+      otelTrace.setSpan(otelContext.active(), root),
+    );
+    gen.setStatus({ code: SpanStatusCode.ERROR, message: "rate limited" });
+    gen.end();
+    root.end();
+    return ProtobufTraceSerializer.serializeRequest(exporter.getFinishedSpans())!;
+  }
+
+  async function post(path: string, body: Uint8Array, headers: Record<string, string> = {}) {
+    const res = await worker.fetch(
+      new Request(`http://local${path}`, {
+        method: "POST",
+        headers: { Authorization: `Basic ${btoa(`pk-lf-1:${TOKEN}`)}`, "content-type": "application/x-protobuf", ...headers },
+        body,
+      }),
+      env as never,
+      {} as never,
+    );
+    return res;
+  }
+
+  it("decodes spans into the same trace model as OTLP/JSON", () => {
+    const decoded = decodeOtlpTraceRequest(exportBytes());
+    const { traces, observations } = mapOtlpTraces(decoded);
+    expect(traces).toHaveLength(1);
+    expect(traces[0]).toMatchObject({ name: "support-chat", userId: "u-9", sessionId: "s-9", tags: ["beta", "eu"] });
+    const gen = observations.find((o) => o.type === "generation")!;
+    const root = observations.find((o) => o.type !== "generation")!;
+    expect(gen).toMatchObject({ model: "gpt-4o", output: "Refunds take 5 days.", level: "ERROR", statusMessage: "rate limited" });
+    expect(gen.parentObservationId).toBe(root.id);
+    expect(gen.traceId).toMatch(/^[0-9a-f]{32}$/);
+    expect(gen).toMatchObject({ tokensIn: 1000, tokensOut: 200 });
+    expect(gen.modelParameters).toMatchObject({ temperature: 0.2 });
+    expect(root.input).toEqual({ q: "refund?" });
+  });
+
+  it("accepts protobuf at the Langfuse path with Basic auth and replies in protobuf", async () => {
+    const res = await post("/api/public/otel/v1/traces", exportBytes(), { "x-langfuse-ingestion-version": "4" });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("application/x-protobuf");
+    expect((await res.arrayBuffer()).byteLength).toBe(0);
+
+    const list = await call("GET", "/v1/traces");
+    expect(list.json.traces).toHaveLength(1);
+    const detail = await call("GET", `/v1/traces/${list.json.traces[0].id}`);
+    expect(detail.json.observations).toHaveLength(2);
+    // cost inferred from tokens (gpt-4o in the built-in price table)
+    expect(list.json.traces[0].costUsd).toBeGreaterThan(0);
+  });
+
+  it("accepts gzip-compressed protobuf at /v1/otel/v1/traces", async () => {
+    const gz = new Uint8Array(await new Response(new Blob([exportBytes()]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
+    const res = await post("/v1/otel/v1/traces", gz, { "content-encoding": "gzip" });
+    expect(res.status).toBe(200);
+    expect((await call("GET", "/v1/traces")).json.traces).toHaveLength(1);
+  });
+
+  it("requires auth on the Langfuse path and rejects malformed protobuf", async () => {
+    const unauth = await post("/api/public/otel/v1/traces", exportBytes(), { Authorization: "Basic " + btoa("pk:wrong") });
+    expect(unauth.status).toBe(401);
+    const bad = await post("/api/public/otel/v1/traces", new Uint8Array([0x0a, 0xff, 0x01]));
+    expect(bad.status).toBe(400);
+  });
+
+  it("skips unknown fields", () => {
+    // field 15 (varint) at the top level, then a valid empty resourceSpans
+    const decoded = decodeOtlpTraceRequest(new Uint8Array([0x78, 0x01, 0x0a, 0x00]));
+    expect(decoded.resourceSpans).toHaveLength(1);
   });
 });
 
