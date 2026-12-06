@@ -59,8 +59,9 @@
 
 ### P6 — SDK 與文件
 - [ ] TS / Py tracing SDK：`trace()` / `observe()`（含 `asType: "guardrail"`）、OpenAI wrapper，以 OTLP 送出
-- [ ] `exportTurnsToOTel` 從 engine 匯出並接上 CLI `--otel-endpoint`
-- [ ] README 定位更新（不再寫「not an APM」、差異化說法依研究 02 收窄）、CHANGELOG
+- [x] CLI `gatelane eval --otel-endpoint`（2026-12-06，`tests/integration/eval-otel-export.test.ts`）：每個測試案例與紅隊攻擊各一條 trace，OTLP/HTTP JSON、Langfuse 屬性、同一個 run 歸成一個 session；engine 新增 `./eval-otel`。原計畫的 `exportTurnsToOTel` 沒有在 engine exports 裡，CLI 也沒有 `Turn[]` 可送，且 span 之間沒有 parent 連結，故不採用，待決定修正或刪除
+- [x] README（中英）定位更新：不再寫「not an APM」、差異化說法依研究 02 收窄並列出現況限制、新增 Langfuse 相容功能與 API 清單；CHANGELOG `[Unreleased]`
+- [ ] `docs/positioning.md` 依研究 02 更正（市場表、backtest 段落）
 
 ### P7 — 安全：red team / blue team / AI 滲透測試（依研究 03 / 04 / 05）
 - [ ] P7-0 先修正：`eval.ts` 判定偏樂觀（HTTP ≥ 400 一律算擋下、mock judge 無關鍵字算擋下）；攻擊庫改用 OWASP LLM Top 10 2025 編號並加 ASI 代碼；`docs/threat-model.md` 的 ASI 名稱與「線上防護 No plan」；`docs/attack-library.md` 移除未實作的整合宣稱

@@ -4,12 +4,13 @@
 
 **The pre-production safety + eval gate for AI agents.**
 Security scan. Quality eval. Before/after diff. One CLI.
+Plus Langfuse-compatible tracing, evals, prompts and playground, self-hosted on Cloudflare.
 
 [![CI](https://github.com/lanefoundry/gatelane/actions/workflows/ci.yml/badge.svg)](https://github.com/lanefoundry/gatelane/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 ![Status](https://img.shields.io/badge/status-early_preview-orange.svg)
 
-[Why gatelane](#why-gatelane) · [CLI commands](#cli-commands) · [Quick start](#quick-start) · [Deploy](#deploy-to-cloudflare) · [Docs](#documentation) · [Roadmap](docs/roadmap.md)
+[Why gatelane](#why-gatelane) · [CLI commands](#cli-commands) · [Tracing & prompts](#tracing-evals-and-prompts-langfuse-compatible) · [Quick start](#quick-start) · [Deploy](#deploy-to-cloudflare) · [Docs](#documentation) · [Roadmap](docs/roadmap.md)
 
 [English](README.md) · [繁體中文](README.zh-TW.md)
 
@@ -22,25 +23,26 @@ gatelane is the third product in the [lanefoundry](https://github.com/lanefoundr
 - **gatelane** — pre-production safety + eval gate
 
 > [!IMPORTANT]
-> gatelane is an early preview (`0.1.0`). Do not deploy in production; expect breaking changes weekly.
+> gatelane is an early preview (`0.2.x`). Do not deploy in production; expect breaking changes weekly.
 
 ## Why gatelane
 
-The 2025-2026 AI agent observability and eval market is consolidated. Four of the most visible OSS projects have been acquired: WhyLabs → Apple, Helicone → Mintlify, Portkey → Palo Alto Networks, Langfuse → ClickHouse. The remaining leaders (Braintrust, Arize, LangSmith, Maxim, Datadog, MLflow) are well-funded.
+The AI agent observability and eval market has consolidated. Langfuse → ClickHouse, Arize → Dynatrace, Galileo → Cisco, Traceloop → ServiceNow, W&B → CoreWeave, WhyLabs → Apple, Portkey → Palo Alto Networks; Humanloop and Vellum's hosted service have shut down. Tracing, online LLM-as-judge, annotation queues, datasets, prompt versioning and a playground are now table stakes — gatelane ships them too (see [Tracing, evals and prompts](#tracing-evals-and-prompts-langfuse-compatible)), but they are not the reason it exists.
 
-What every product documents as "backtest" but **none of them turn into a promotion primitive**:
+The reason is the step after the eval. Each part of it exists somewhere, but not together:
 
-- **LangSmith**: "Backtesting evaluates new application versions against historical production data" — tutorial-grade, but no auto-promote.
-- **Langfuse**: April 2026 experiments rebuild supports running on "sliced production trace windows" — but no signed promotion report.
-- **Datadog**: Playground "replay trace with alt prompt/provider" — single-trace primitive, not dataset-level.
-- **Braintrust**: "Pull low-score traces into datasets" + Loop agent — but Loop iterates prompts, doesn't gate traffic.
-- **Vellum**: "back-testing is possible if you capture production inputs/outputs" — passing mention in a blog post.
+- **Live guarded rollouts** — LaunchDarkly AI Configs, GrowthBook Safe Rollouts — ramp traffic and roll back automatically when a metric regresses. They act only on regressions of live traffic: no frozen slice, no positive-Δ promotion.
+- **Datadog** runs online experiments and a Prompt Guarded Rollout (preview) that pauses on regression; it does not roll back.
+- **Pramana** replays recorded production runs and signs the export with a hash chain; it gates CI but does not move traffic.
+- **LangSmith, PromptLayer, Langfuse** backtest on production traces. Promotion stays manual — Langfuse's own docs: "there is no automated promotion based on metric thresholds".
+- **toolkit-eval-harness** (OSS) gates CI on a paired Δ with an in-toto signed report, on a fixed dataset rather than production traffic.
 
-**No product ships a CI/CD-native `if new-model beats baseline on frozen production slice by Δ ≥ X, route 100% of traffic; else auto-rollback` primitive.** That is gatelane.
+**No product does all four in one primitive: replay a frozen slice of production traffic (plus a red-team dataset) → promote only on a positive Δ ≥ X over the baseline → shift traffic, rolling back automatically on failure → emit a signed promotion report a third party can verify.** That is what gatelane is building.
 
 A "promotion gate" is a term borrowed from release engineering. In CI/CD, "promote" means moving a build from one stage to the next (`dev → staging → canary → production`). A "promotion gate" is the check that must pass before a version is allowed to advance. In the AI agent era, the version being promoted can be a new model, a new prompt, a new agent routing configuration, or a new tool schema — and the gate needs to verify the new version performs at least as well as the current one on a frozen slice of production traffic, AND does not regress on known attack payloads.
 
-gatelane ships that primitive.
+> [!NOTE]
+> Where gatelane stands today: the promotion report is signed with HMAC-SHA256, so a verifier needs the same secret (not yet a public-key or in-toto signature). The canary's `traffic_percent` is a state-machine value — nothing in this repo routes traffic by it yet; wire it to your gateway or feature-flag tool. Auto-rollback uses a single `metric_drop` threshold, with no sequential test or minimum sample size.
 
 ## CLI commands
 
@@ -48,7 +50,7 @@ gatelane ships that primitive.
 |---|---|
 | `gatelane gate` | Promotion gate — replay candidates against a dataset, judge, compare to baseline, sign a report |
 | `gatelane freeze-slice` | Freeze a window of captured production traffic (`7d`, `24h`, `30d`) into a dataset file |
-| `gatelane eval` | Black-box test a deployed agent endpoint from a YAML config: test cases, red team, blue team |
+| `gatelane eval` | Black-box test a deployed agent endpoint from a YAML config: test cases, red team, blue team. `--otel-endpoint` sends each test and attack as a trace to the gatelane Worker, Langfuse or any OTLP backend |
 | `gatelane compare` | Diff two `eval` runs; exits non-zero on a regressed test or a newly bypassed attack |
 | `gatelane init` | Write a starter `gatelane.yaml` |
 
@@ -56,7 +58,42 @@ gatelane ships that primitive.
 
 The attack library ships with 50+ prompt injection vectors across direct prompt injection, indirect injection via tools, chain attacks, context window flood, memory poisoning, and tool abuse. Integrates with [garak](https://github.com/NVIDIA/garak) (NVIDIA), [PyRIT](https://github.com/Azure/PyRIT) (Microsoft), and [Promptfoo](https://github.com/promptfoo/promptfoo) (OpenAI).
 
-The eval pipeline replays a frozen slice of production traffic against a new model version and outputs a signed promotion report. If `Δ ≥ threshold`, route to canary. Else auto-rollback. This is the primitive that no other product ships. See [positioning](docs/positioning.md#compare-view-vs-promotion-gate) for the full comparison.
+The eval pipeline replays a frozen slice of production traffic against a new model version and outputs a signed promotion report. If `Δ ≥ threshold`, route to canary. Else auto-rollback. See [positioning](docs/positioning.md#compare-view-vs-promotion-gate) and the [competitive research](docs/research/competitive/README.md) for the full comparison.
+
+## Tracing, evals and prompts (Langfuse-compatible)
+
+The Worker also runs an LLM observability and eval backend that speaks Langfuse's wire formats, so existing instrumentation can point at gatelane instead of Langfuse Cloud.
+
+| Capability | What you get |
+|---|---|
+| Tracing | OTLP/HTTP (protobuf or JSON, gzip) at `/api/public/otel/v1/traces` and `/v1/otel/v1/traces`; Langfuse-style batch ingestion at `/v1/ingestion`. Reads `langfuse.*`, OpenTelemetry GenAI and OpenInference attributes, NeMo Guardrails rails. Traces, nested observations, sessions, usage and cost breakdowns. |
+| Metrics | Daily count, tokens, cost, average and p95 latency per model. Cost is inferred from tokens when missing, with your own model prices taking precedence. |
+| Scores | Numeric, categorical, boolean, text and correction scores on traces, observations and sessions; score configs validate them. |
+| Online LLM-as-judge | Evaluators filter and sample new traces or observations and score them on a cron; backfill on demand. |
+| Human annotation | Annotation queues over traces, observations and sessions. |
+| Eval datasets | Editable datasets built from traces; freeze one into a content-hashed dataset for `gatelane gate`. |
+| Prompt management | Immutable versions, deployment labels (`production`, `latest`, your own), prompt references (`@@@langfusePrompt:…@@@`), per-version usage, latency, cost and scores. Langfuse prompt API at `/api/public/v2/prompts`. |
+| Playground | Load a prompt version or a traced generation, edit, run up to four variants side by side, save as a new prompt version. |
+
+Point a Langfuse SDK at the Worker: the base URL is the Worker, the secret key is your `GATELANE_CAPTURE_TOKEN` (any public key works).
+
+```bash
+LANGFUSE_BASE_URL=https://gatelane.<your-subdomain>.workers.dev
+LANGFUSE_PUBLIC_KEY=pk-lf-gatelane
+LANGFUSE_SECRET_KEY=$GATELANE_CAPTURE_TOKEN
+```
+
+```ts
+import { LangfuseClient } from "@langfuse/client";
+
+const langfuse = new LangfuseClient(); // reads the env vars above
+const prompt = await langfuse.prompt.get("support/answer"); // the "production" label
+const messages = prompt.compile({ question: "Where is my order?" });
+```
+
+The prompt API is tested end to end with the official `@langfuse/client` 6.2.0 (create, get, compile, update labels, delete). Trace ingestion is tested with OTLP protobuf from the official OpenTelemetry serializer carrying Langfuse attributes. Any other OTLP exporter works too: send to `<worker>/v1/otel/v1/traces` with `Authorization: Bearer <token>`.
+
+The Playground and online evaluators call the LLM configured by `GATELANE_JUDGE_PROVIDER`, `GATELANE_JUDGE_API_KEY`, `GATELANE_JUDGE_MODEL` and `GATELANE_JUDGE_BASE_URL`.
 
 ## Threat model scope (v1)
 
@@ -73,8 +110,8 @@ The eval pipeline replays a frozen slice of production traffic against a new mod
 | Need | Alternative | Why gatelane instead |
 |---|---|---|
 | LLM gateway / routing | OpenRouter ($1.3B), LiteLLM (28k★), Bifrost (4k★), Cloudflare AI Gateway | gatelane is not a gateway. Use one of these. gatelane's capture SDK reads whatever the agent called. |
-| LLM APM / tracing | Datadog, New Relic, Honeycomb | gatelane is not an APM. gatelane's audit log records the events that matter for promotion; APM records everything. |
-| LLM eval / dataset | LangSmith, Braintrust, Arize, DeepEval, Vellum | These are eval runners. gatelane's promotion gate is what happens **after** the eval. |
+| General APM | Datadog, New Relic, Honeycomb | gatelane traces LLM calls and agents only, not your whole stack. Keep your APM; send gatelane the GenAI spans. |
+| LLM observability / eval | Langfuse, LangSmith, Braintrust, Arize Phoenix, Opik, DeepEval | gatelane covers the same tracing, scoring and prompt basics and accepts Langfuse SDKs. If you already run one of these, keep it: gatelane's promotion gate is what happens **after** the eval. |
 | Security scan / attack library | Mindgard, Lakera (Check Point), Pillar, Straiker, CyCraft, Noma | These compete on attack surface coverage. gatelane's security scan is intentionally smaller; the value is closing the loop with eval, not attacking broader. |
 | Workflow control plane | Temporal, Inngest, LangGraph, Cloudflare Workflows | gatelane is not a workflow runtime. The promotion gate runs **on top of** whichever runtime you use. |
 
@@ -346,27 +383,57 @@ pnpm verify:pack      # install those tarballs into a throwaway project and use 
 
 ### Worker API endpoints
 
+All `/v1` and `/api/public` endpoints except `/health` require `Authorization: Bearer <GATELANE_CAPTURE_TOKEN>` (or Basic auth with the token as the password).
+
+Capture, gate and canary:
+
 | Method | Path | Description |
 |---|---|---|
-| POST | `/v1/capture` | Capture an LLM call (requires Bearer token) |
+| POST | `/v1/capture` | Capture an LLM call |
 | GET | `/health` | Health check |
 | GET | `/v1/captures` | List captures |
-| GET | `/v1/datasets` | List all datasets |
-| GET | `/v1/datasets/:id` | Get a dataset by ID |
-| GET | `/v1/replay-runs` | List all replay runs |
-| GET | `/v1/replay-runs/:id` | Get a replay run by ID |
-| GET | `/v1/promotions` | List all promotion reports |
-| GET | `/v1/promotions/:id` | Get a promotion report by ID |
-| GET | `/v1/audit-log` | List audit log entries |
+| GET | `/v1/datasets`, `/v1/datasets/:id` | Frozen datasets |
+| GET | `/v1/replay-runs`, `/v1/replay-runs/:id` | Replay runs |
+| GET | `/v1/promotions`, `/v1/promotions/:id` | Promotion reports |
+| GET | `/v1/audit-log` | Audit log entries |
 | GET / POST | `/v1/canaries` | List / create canary deployments |
 | GET | `/v1/canaries/:id` | Get a canary by ID |
-| POST | `/v1/canaries/:id/observe` | Record an observation |
-| POST | `/v1/canaries/:id/advance` | Advance the canary stage |
-| POST | `/v1/canaries/:id/rollback` | Roll back the canary |
+| POST | `/v1/canaries/:id/observe`, `/advance`, `/rollback` | Record an observation, advance the stage, roll back |
+
+Tracing and scores:
+
+| Method | Path | Description |
+|---|---|---|
+| POST | `/v1/otel/v1/traces`, `/api/public/otel/v1/traces` | OTLP/HTTP traces (protobuf or JSON) |
+| POST | `/v1/ingestion` | Batch events: trace, observation and score create / update |
+| GET | `/v1/traces`, `/v1/traces/:id` | Traces (filter by user, session, tag, name, time) / one trace with its observation tree and scores |
+| GET | `/v1/sessions`, `/v1/sessions/:id` | Sessions |
+| GET / POST | `/v1/scores` | Scores |
+| GET | `/v1/metrics/daily` | Daily metrics per model |
+
+Evals:
+
+| Method | Path | Description |
+|---|---|---|
+| GET / POST / PATCH | `/v1/score-configs` | Score configs |
+| GET / POST / PATCH | `/v1/evaluators`, `POST /v1/evaluators/:id/run`, `GET /v1/evaluators/:id/jobs` | Online LLM-as-judge evaluators, backfill, jobs |
+| GET / POST | `/v1/annotation-queues`, `/v1/annotation-queues/:id/items`, `POST …/next`, `POST …/items/:itemId/complete` | Annotation queues |
+| GET / POST / PATCH | `/v1/eval-datasets`, `/v1/eval-datasets/:name/items`, `POST …/freeze` | Editable eval datasets |
+| GET / POST / DELETE | `/v1/model-prices` | Custom model prices |
+
+Prompts and playground (the prompt routes are also served at `/api/public/v2`):
+
+| Method | Path | Description |
+|---|---|---|
+| GET / POST | `/v1/prompts` | List (filter by name, label, tag) / create a version |
+| GET / DELETE | `/v1/prompts/:name` | Get by `label` (default `production`) or `version`, `resolve=false` for the raw prompt / delete |
+| PATCH | `/v1/prompts/:name/versions/:version` | Move labels |
+| GET | `/v1/prompts/:name/versions`, `/v1/prompts/:name/metrics` | All versions / usage per version |
+| GET / POST | `/v1/playground/config`, `/v1/playground/run` | Playground LLM settings / run messages |
 
 ### Dashboard
 
-The dashboard is a React + Vite app with 7 pages (Captures, Datasets, Replay Runs, Promotions, Canary, Scan, Audit Log). To run it locally:
+The dashboard is a React + Vite app. Observability and evals: Traces, Sessions, Metrics, Scores, Prompts, Playground, Evaluators, Annotation, Eval datasets, Model prices. Gate: Captures, Datasets, Replay Runs, Promotions, Canary, Scan, Audit Log. Paste the capture token into the sidebar (or set `VITE_API_TOKEN`). To run it locally:
 
 ```bash
 cd apps/dashboard
@@ -403,7 +470,9 @@ gatelane/
 │   ├── attack-library.md       — 50+ attack vectors reference
 │   ├── architecture.md         — shared engine internals, data flow, schema
 │   ├── distribution.md         — multi-channel distribution pipeline
-│   └── sdk-parity.md           — cross-SDK (TS / Python) parity tracking
+│   ├── sdk-parity.md           — cross-SDK (TS / Python) parity tracking
+│   ├── plans/                  — implementation plans (Langfuse parity)
+│   └── research/competitive/   — competitive research: Langfuse, observability / eval, red team, guardrails, AI pentest
 ├── packages/
 │   ├── gatelane-engine/        — unified engine: LLM caller, judge, replay, compare, sign, security scan, tracing
 │   ├── gatelane-sdk/           — standalone SDK: capture, dataset, gate, promotion, pluggable storage
@@ -412,8 +481,8 @@ gatelane/
 │   ├── source-prod-slice/      — production slice: freeze, replay-batch, canary, signed-report, audit-export
 │   ├── ci-adapter/             — CI/CD integration (GitHub Actions)
 ├── apps/
-│   ├── worker/                 — Cloudflare Worker (Hono: capture, replay, canary APIs; D1 migrations)
-│   └── dashboard/              — React + Vite + TanStack Query (7 pages, hash router)
+│   ├── worker/                 — Cloudflare Worker (Hono: capture, replay, canary, tracing, evals, prompts, playground; D1 migrations)
+│   └── dashboard/              — React + Vite + TanStack Query (17 pages, hash router)
 ├── packaging/
 │   ├── homebrew/               — Homebrew formula + bump script
 │   ├── scoop/                  — Scoop manifest + bump script
@@ -443,6 +512,8 @@ gatelane/
 - [Architecture](docs/architecture.md) — system architecture, data flow, promotion primitive
 - [Distribution](docs/distribution.md) — multi-channel distribution pipeline (Docker / npm / PyPI / package managers)
 - [SDK parity](docs/sdk-parity.md) — cross-SDK (TypeScript / Python) feature parity tracking
+- [Competitive research](docs/research/competitive/README.md) — Langfuse deep dive, observability / eval landscape, red team, guardrails, AI pentest
+- [Langfuse parity plan](docs/plans/langfuse-parity.md) — what is done and what is next
 
 ## Status
 
@@ -460,6 +531,11 @@ gatelane/
 | Docs: threat-model.md | ✅ done (2026-09-03) |
 | Docs: attack-library.md | ✅ done (2026-09-03) |
 | Docs: architecture.md | ✅ done (2026-09-03) |
+| Langfuse-compatible tracing, metrics, scores (OTLP JSON + protobuf, Langfuse SDK paths) | ✅ done (2026-12-06) |
+| Online LLM-as-judge, annotation queues, eval datasets, model prices | ✅ done (2026-12-06) |
+| Prompt management (versions, labels, references, Langfuse prompt API) | ✅ done (2026-12-06) |
+| Playground | ✅ done (2026-12-06) |
+| Red team / blue team / AI pentest expansion | 📋 planned — see [plan](docs/plans/langfuse-parity.md) |
 | First demo target: looplane vulnerability report | ❌ not started |
 | First promotion report: gatelane validates looplane's own patch | ❌ not started |
 | v0.1 demo ship | 🎯 target: 2026-10-11 |
@@ -467,7 +543,7 @@ gatelane/
 ## What this is NOT
 
 - **Not a general LLM gateway.** Use OpenRouter / LiteLLM / Bifrost for routing.
-- **Not a pure APM.** Use Datadog / New Relic / Honeycomb for trace analytics.
+- **Not a general APM.** It traces LLM calls and agents; use Datadog / New Relic / Honeycomb for the rest of your stack.
 - **Not a workflow control plane.** The Agent Platform pivot is parked; see [strategic-record.md](docs/strategic-record.md).
 - **Not a hosted service.** Self-host on your Cloudflare account.
 - **Not a research project.** The 5-6 week demo is meant to ship, not to publish papers.

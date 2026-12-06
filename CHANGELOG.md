@@ -10,6 +10,52 @@ engine, the CLI, the CI adapter and the Python SDK share the same
 `MAJOR.MINOR`. The git tag is the source of truth: the release workflow
 stamps it into every `package.json` and into the Python `pyproject.toml`.
 
+## [Unreleased]
+
+### Added
+
+- Worker: LLM tracing that accepts Langfuse's wire formats.
+  - OTLP/HTTP traces in protobuf or JSON (gzip / deflate) at
+    `/api/public/otel/v1/traces` and `/v1/otel/v1/traces`; batch
+    ingestion at `/v1/ingestion`. Bearer auth, or Basic auth with the
+    capture token as the password, as Langfuse SDKs send it.
+  - Reads `langfuse.*`, OpenTelemetry GenAI and OpenInference attributes
+    and NeMo Guardrails rails into traces, nested observations and
+    sessions, with Langfuse-style usage and cost breakdowns.
+  - Daily metrics per model; cost inferred from tokens when missing,
+    with custom model prices taking precedence over the built-in table.
+- Worker: scores and evals — numeric, categorical, boolean, text and
+  correction scores; score configs; online LLM-as-judge evaluators on
+  traces or observations (filters, sampling, delay, cron, backfill);
+  annotation queues; editable eval datasets that freeze into
+  content-hashed datasets for `gatelane gate`.
+- Worker: prompt management — immutable versions, deployment labels,
+  prompt references (`@@@langfusePrompt:…@@@`) with cycle detection, and
+  usage, latency, cost and scores per version. The Langfuse prompt API
+  is served at `/api/public/v2/prompts`; the official `@langfuse/client`
+  works against it.
+- Worker: playground — `POST /v1/playground/run` runs chat messages
+  through the judge LLM settings (`GATELANE_JUDGE_*`), filling variables
+  and placeholders and expanding prompt references.
+- Dashboard: Traces, Sessions, Metrics, Scores, Prompts, Playground,
+  Evaluators, Annotation, Eval datasets and Model prices pages.
+- `gatelane eval --otel-endpoint <url> [--otel-header Name=value]` sends
+  each test case and red-team attack as a trace over OTLP/HTTP JSON, with
+  Langfuse attributes, grouped into one session per run. A failed export
+  prints a warning and does not change the exit code. The engine exports
+  it as `@lanefoundry/gatelane-engine/eval-otel`.
+- D1 migrations `0003`–`0006`. Apply them before deploying this release.
+- `docs/research/competitive/` — competitive research on Langfuse,
+  observability and eval tools, red team, guardrails and AI pentest.
+
+### Changed
+
+- README: the positioning claim is narrowed to the full combination no
+  product ships (frozen production slice → positive Δ ≥ X → traffic
+  shift with auto-rollback → signed report), the market list is updated,
+  and the current limits of the signature, traffic shift and rollback
+  rule are stated.
+
 ## [0.2.0] — 2026-10-24
 
 ### Added
