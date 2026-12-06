@@ -18,7 +18,7 @@
  * or `Authorization: Basic base64(<any>:<token>)` (the form Langfuse OTel
  * setups send).
  */
-import { Hono, type Handler, type MiddlewareHandler } from "hono";
+import { Hono, type Context, type Handler, type MiddlewareHandler } from "hono";
 import type { Env } from "./types.js";
 import {
   OBSERVATION_TYPES,
@@ -226,7 +226,7 @@ export async function applyIngestionEvent(env: Env, ev: IngestionEvent): Promise
   throw new ValidationError(`unknown event type "${type}"`);
 }
 
-tracingApi.post("/ingestion", async (c) => {
+const ingestionHandler = async (c: Context<{ Bindings: Env }>) => {
   let payload: { batch?: IngestionEvent[] };
   try {
     payload = await c.req.json();
@@ -253,7 +253,9 @@ tracingApi.post("/ingestion", async (c) => {
     }
   }
   return c.json({ successes, errors }, 207);
-});
+};
+
+tracingApi.post("/ingestion", ingestionHandler);
 
 // --- OTLP --------------------------------------------------------------------
 
@@ -328,6 +330,52 @@ tracingApi.post("/otel/v1/traces", otlpTracesHandler);
 export const langfuseCompatApi = new Hono<{ Bindings: Env }>();
 langfuseCompatApi.use("/otel/*", requireToken);
 langfuseCompatApi.post("/otel/v1/traces", otlpTracesHandler);
+
+// Langfuse JS SDK v3 / Python SDK v2 batch path.
+langfuseCompatApi.use("/ingestion", requireToken);
+langfuseCompatApi.post("/ingestion", ingestionHandler);
+
+/**
+ * Langfuse's legacy single-object endpoints (still called by older SDKs and
+ * hand-written clients): each body becomes one ingestion event.
+ *   POST /traces, /spans, /generations, /events, /scores; PATCH /spans, /generations
+ */
+const LEGACY: Array<{ method: "post" | "patch"; path: string; type: string; idField?: string }> = [
+  { method: "post", path: "/traces", type: "trace-create" },
+  { method: "post", path: "/spans", type: "span-create" },
+  { method: "patch", path: "/spans", type: "span-update", idField: "spanId" },
+  { method: "post", path: "/generations", type: "generation-create" },
+  { method: "patch", path: "/generations", type: "generation-update", idField: "generationId" },
+  { method: "post", path: "/events", type: "event-create" },
+  { method: "post", path: "/scores", type: "score-create" },
+];
+for (const { method, path, type, idField } of LEGACY) {
+  langfuseCompatApi.use(path, requireToken);
+  langfuseCompatApi[method](path, async (c) => {
+    let body: Record<string, unknown>;
+    try {
+      body = await c.req.json();
+    } catch {
+      return c.json({ error: "invalid JSON" }, 400);
+    }
+    if (!body || typeof body !== "object" || Array.isArray(body)) return c.json({ error: "body must be a JSON object" }, 400);
+    const id = (idField ? body[idField] : undefined) ?? body.id ?? crypto.randomUUID();
+    if (typeof id !== "string" || !id) return c.json({ error: `${idField ?? "id"} must be a string` }, 400);
+    // Legacy PATCH bodies may omit traceId: take it from the observation being updated.
+    if (method === "patch" && !body.traceId) {
+      const row = await c.env.DB.prepare("SELECT trace_id FROM observations WHERE id = ?").bind(id).first<{ trace_id: string }>();
+      if (!row) return c.json({ error: `observation ${id} not found` }, 404);
+      body.traceId = row.trace_id;
+    }
+    try {
+      await applyIngestionEvent(c.env, { id: crypto.randomUUID(), type, timestamp: new Date().toISOString(), body: { ...body, id } });
+    } catch (err) {
+      if (err instanceof ValidationError) return c.json({ error: err.message }, 400);
+      throw err;
+    }
+    return c.json({ id }, method === "post" ? 201 : 200);
+  });
+}
 
 // --- reads -------------------------------------------------------------------
 
