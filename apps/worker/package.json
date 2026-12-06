@@ -10,6 +10,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "hono": "^4.5.0"
+    "hono": "^4.5.0",
+    "@lanefoundry/gatelane-engine": "workspace:*"
   }
 }

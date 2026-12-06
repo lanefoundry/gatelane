@@ -4,6 +4,11 @@ import type { Env } from "./types.js";
 import { captureEndpoint } from "./capture-endpoint.js";
 import { replayApi } from "./replay-api.js";
 import { canaryApi } from "./canary-api.js";
+import { langfuseCompatApi, tracingApi } from "./tracing-api.js";
+import { evalApi } from "./eval-api.js";
+import { promptsApi } from "./prompts-api.js";
+import { playgroundApi } from "./playground-api.js";
+import { runOnlineEvaluators } from "./online-eval.js";
 import { scheduled } from "./scheduled.js";
 
 const app = new Hono<{ Bindings: Env }>();
@@ -16,10 +21,22 @@ app.get("/health", (c) => c.json({ status: "ok" }));
 app.route("/v1", captureEndpoint);
 app.route("/v1", replayApi);
 app.route("/v1", canaryApi);
+app.route("/v1", tracingApi);
+app.route("/v1", evalApi);
+app.route("/v1", promptsApi);
+app.route("/v1", playgroundApi);
+app.route("/api/public", langfuseCompatApi);
+app.route("/api/public/v2", promptsApi);
 
 export default {
   fetch: app.fetch,
   async scheduled(_event: ScheduledEvent, env: Env, _ctx: ExecutionContext) {
     await scheduled(env);
+    // Online evaluators: a failure here must not block the canary tick above.
+    try {
+      await runOnlineEvaluators(env);
+    } catch (err) {
+      console.error("online evaluators failed", err);
+    }
   },
 };

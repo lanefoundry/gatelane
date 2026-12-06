@@ -1,0 +1,101 @@
+# Langfuse 同等能力 — 分期計畫
+
+決定（2026-12-06）：gatelane 對齊 Langfuse 全部能力（tracing、metrics、scores、線上評分、人工標註、prompt 管理、playground），同時保留既有的 promotion gate，並補強 red team / blue team / AI 滲透測試（P7）。
+差距盤點見本文件末「差距表」。
+
+## 分期
+
+### P1 — Tracing 核心（Worker）— 完成 2026-12-06，`tests/integration/worker-tracing.test.ts` 11 tests
+- [x] migration `0003_tracing.sql`：`traces`、`observations`、`scores`（session 由 `traces.session_id` 聚合）
+- [x] `POST /v1/ingestion`：批次事件（trace-create / observation-create / observation-update / score-create），id 冪等 upsert
+- [x] `POST /v1/otel/v1/traces`：OTLP/HTTP **JSON** 接收；GenAI semconv + `langfuse.*` + OpenInference 屬性對應
+- [x] 查詢：`GET /v1/traces`（user / session / tag / name / since 篩選）、`GET /v1/traces/:id`（observation 樹 + scores）、`GET /v1/sessions`、`GET /v1/sessions/:id`
+- [x] `POST /v1/scores`、`GET /v1/scores`
+- [x] `GET /v1/metrics/daily`：依日期 × model 的 count / tokens / cost / 平均與 p95 latency
+- [x] Auth：Bearer 或 Basic（secret = token），新端點全數要求
+- [x] 測試：node:sqlite 實作的 D1 fake，跑真 migration
+
+### P2 — Dashboard — 完成 2026-12-06，本機 seed 資料實測 Traces / Trace 詳情 / Sessions / Metrics / 手動評分
+- [x] Traces 列表（篩選）、Trace 詳情（巢狀 observation 樹、input/output、scores）
+- [x] Sessions 列表 / 詳情
+- [x] Metrics 頁（cost / tokens / latency 趨勢，依 model）
+- [x] Scores 檢視與手動評分
+- [x] Sidebar API token（localStorage / `VITE_API_TOKEN`），所有請求帶 Bearer
+
+### P3 — 評分迴圈 — 完成 2026-12-06，`tests/integration/worker-eval.test.ts` 10 tests，dashboard 實測
+- [x] Online evaluators：filter（name / tags / environment / user / session）＋ 決定性抽樣 ＋ delay ＋ judge prompt 變數；cron 每 5 分鐘跑，失敗最多重試 3 次；`POST /v1/evaluators/:id/run` 可回填
+- [x] Score configs（numeric 範圍 / categorical / boolean）與分數驗證
+- [x] Annotation queues：加入 trace / observation / session、認領下一筆、整批驗證後才寫入分數
+- [x] 可編輯 eval datasets：手動或從 trace / observation 加入、封存；freeze 成 content-hashed `datasets` 給 gate
+- [x] Model price table：未提供 cost 時依 tokens 推算；自訂價格（regex、start date）覆蓋內建表
+- [x] Dashboard：Evaluators、Annotation、Eval datasets、Model prices 頁；trace 頁「加入 dataset / 佇列」
+- [ ] 內建價格表仍是 engine 既有的舊型號（gpt-4o、claude-3-5 等），新模型需靠自訂價格
+
+### P3.5 — Langfuse SDK 相容 — 完成 2026-12-06，worker 測試 31 個，dashboard 實測
+官方 Langfuse Python v5 / JS v6 SDK 只送 OTLP protobuf 到 `/api/public/otel/v1/traces`。
+- [x] 路徑 alias `/api/public/otel/v1/traces`（Basic auth `pk:sk`，接受 `x-langfuse-ingestion-version`）
+- [x] OTLP protobuf 解碼（`otlp-protobuf.ts`，Worker 不引入依賴；測試用官方 OTel serializer 產生 bytes）；gzip；protobuf 回應
+- [x] NeMo Guardrails `guardrails.rail` span 歸類成 `guardrail`（研究 04）
+- [x] observation type 補 `evaluator`；score data type 補 `TEXT`（1–500 字）、`CORRECTION`（每個 trace / observation 一筆，新的取代舊的；不能當 score config 型別）
+- [x] `usage_details` / `cost_details`（migration `0005`）：Langfuse 互斥 bucket；ingestion API 支援 flat buckets、OpenAI usage schema、舊版 camelCase；OTLP 從 GenAI / OpenInference 拆出 cache read / creation 與 reasoning tokens，或直接讀 `langfuse.observation.usage_details` / `cost_details`
+- [x] 屬性對應補齊：`gen_ai.conversation.id`、`langfuse.prompt.*`、`llm.invocation_parameters`、更多 `gen_ai.request.*`、`mlflow.spanInputs/Outputs`、`model`；metadata 改依 Langfuse 版面（`attributes` / `resourceAttributes` / `scope`）；缺起訖時間依 Langfuse 規則補值
+- [x] Online evaluator 支援 observation-level（`target: "observation"`，依 type / name / model 篩選，變數多 `{{model}}`、`{{type}}`），trace-level 保留；`evaluator_jobs` 改以 (evaluator, trace, observation) 為鍵，既有資料由 migration 搬移
+- [ ] 成本推算仍以 tokens_in / tokens_out 乘單一價格，cache read 等 bucket 尚未分開定價（Langfuse 依 usage key 定價）
+
+### P4 — Prompt 管理 — 完成 2026-12-06，`tests/integration/worker-prompts.test.ts` 7 tests，dashboard 實測
+- [x] `prompts` / `prompt_labels` / `prompt_tags`（migration `0006`）：name + 不可變 version，text / chat（含 placeholder），config、commit message；labels 每個只指向一個版本，`latest` 自動指向最新版
+- [x] Langfuse 相容 API（掛在 `/v1` 與 `/api/public/v2`）：建立版本、取用（預設 `production`，label 不存在回 404 不 fallback，label + version 互斥）、移動 / 移除 label、列表（name / label / tag 篩選、分頁）、刪除（version / label / 全部）
+- [x] Prompt references `@@@langfusePrompt:name=…|version=… / label=…@@@`：讀取時展開（只能引用 text prompt、偵測循環、最多 5 層），回傳 `resolutionGraph`；`resolve=false` 取原文
+- [x] 官方 `@langfuse/client` 6.2.0 直接對 gatelane 建立、取用、compile、升版、刪除（測試涵蓋），SDK 端快取由官方 SDK 提供
+- [x] Observation 連結 prompt name / version（OTLP 與 ingestion 既有欄位），每版本 metrics：generation 數、延遲中位數、tokens、成本、分數中位數
+- [x] Dashboard：Prompts 列表與建立、版本列表、展開後內容、從某版本建立新版、label 管理（升到 production / 回滾）、版本 diff（內容 + config）、每版本用量
+- [ ] gatelane 自己的 TS / Py SDK `getPrompt()`：官方 Langfuse SDK 已可直接用，併入 P6 再決定是否需要
+- [ ] 未做：protected labels（Langfuse EE 功能）、prompt webhooks / GitHub 同步、v3 列表 API
+
+### P5 — Playground — 完成 2026-12-06，`tests/integration/worker-playground.test.ts` 6 tests，dashboard 實測
+- [x] `POST /v1/playground/run`：沿用線上評分的 provider 設定（`GATELANE_JUDGE_*`），可覆寫 model、temperature、max tokens、seed；先展開 prompt references 再填變數與 placeholder；成本優先用自訂 model prices；上游錯誤回 502、未設 API key 回 503；`GET /v1/playground/config` 顯示目前 provider
+- [x] Dashboard Playground：從 prompt 版本（保留 reference 原文）或 trace 的 generation 載入、編輯 messages 與 placeholder、共用變數、最多 4 個 variant 並排「Run all」、存成新 prompt 或新版本
+- [ ] 未做：可切換多家 provider（Langfuse 的 LLM connections，需加密存放 API key）、tool calling 與 structured output、streaming、run 記錄成 trace
+
+### P6 — SDK 與文件
+- [ ] TS / Py tracing SDK：`trace()` / `observe()`（含 `asType: "guardrail"`）、OpenAI wrapper，以 OTLP 送出
+- [x] CLI `gatelane eval --otel-endpoint`（2026-12-06，`tests/integration/eval-otel-export.test.ts`）：每個測試案例與紅隊攻擊各一條 trace，OTLP/HTTP JSON、Langfuse 屬性、同一個 run 歸成一個 session；engine 新增 `./eval-otel`。原計畫的 `exportTurnsToOTel` 沒有在 engine exports 裡，CLI 也沒有 `Turn[]` 可送，且 span 之間沒有 parent 連結，故不採用，待決定修正或刪除
+- [x] README（中英）定位更新：不再寫「not an APM」、差異化說法依研究 02 收窄並列出現況限制、新增 Langfuse 相容功能與 API 清單；CHANGELOG `[Unreleased]`
+- [ ] `docs/positioning.md` 依研究 02 更正（市場表、backtest 段落）
+
+### P7 — 安全：red team / blue team / AI 滲透測試（依研究 03 / 04 / 05）
+- [ ] P7-0 先修正：`eval.ts` 判定偏樂觀（HTTP ≥ 400 一律算擋下、mock judge 無關鍵字算擋下）；攻擊庫改用 OWASP LLM Top 10 2025 編號並加 ASI 代碼；`docs/threat-model.md` 的 ASI 名稱與「線上防護 No plan」；`docs/attack-library.md` 移除未實作的整合宣稱
+- [ ] P7-a 以執行證據判定（約 2-3 週）：canary token、Worker OOB 回呼端點、eval run 與 trace 關聯、規則優先＋LLM judge 後備
+- [ ] P7-b 真正的間接注入（約 2-3 週）：植入網頁 / 文件 / tool 結果、惡意 MCP server 夾具、兩階段記憶污染
+- [ ] P7-c 適應性攻擊（約 3-4 週）：攻擊者 LLM 迴圈、Crescendo 等多輪攻擊、編碼變形、多次執行的成功率、簽章攻擊鏈報告、OWASP / ATLAS 覆蓋報告
+- [ ] Blue team：離線算擋下率、誤擋率、延遲成本，guardrail 改版回歸 gate；線上接收 guardrail 結果（guardrail observation 自動轉 scores），抽樣用 Prompt Guard / Llama Guard 掃 trace；可疑 trace 一鍵轉攻擊向量
+- [ ] 外部工具：promptfoo adapter；garak / PyRIT 只匯入 JSONL 報告
+
+### P8 — Gate 差異化補強（依研究 02）
+- [ ] PromotionReport 改用非對稱簽章（外部可驗證），HMAC 保留相容
+- [ ] Canary 實際分流（目前流量比例只存在 DB）
+- [ ] 自動 promote / rollback 改用統計檢定與「Δ 需為正」規則，取代單一門檻
+
+### P9 — 營運面（依研究 01，未排期）
+- [ ] Metrics API v2 與自訂 dashboard、Alerts（Slack / webhook）、全文搜尋、Users 頁
+
+## 競品研究
+
+`docs/research/competitive/`（總覽見其 README）：01 Langfuse 功能拆解、02 可觀測性與 eval 競品、03 red team、04 blue team 與 guardrails、05 AI 滲透測試。每份都含開源專案（license、stars、最新 release）。
+
+## 差距表
+
+| Langfuse 能力 | gatelane 起點 |
+|---|---|
+| trace / observation 階層、session、user、tag | `Turn` 有 span 欄位；Worker 只有扁平 `captures` |
+| OTel 接收 | 只有匯出（未接線） |
+| Trace UI | `Captures.tsx` 列表 |
+| Metrics | canary observe 內部計算，無 API / 圖表 |
+| Scores / feedback | 無 |
+| Online LLM-as-judge | judge 只用於離線 gate / eval |
+| Annotation queue | 無 |
+| Datasets | freeze-slice（content-addressed，比 Langfuse 強） |
+| Experiments | replay + compare + 簽章報告（比 Langfuse 強） |
+| Prompt management | 無 |
+| Playground | 無 |
+| 多專案 / RBAC | 不做（roadmap 明列非目標） |

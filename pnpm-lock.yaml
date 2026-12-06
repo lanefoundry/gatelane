@@ -17,6 +17,21 @@ importers:
       '@eslint/js':
         specifier: ^9.39.5
         version: 9.39.5
+      '@langfuse/client':
+        specifier: 6.2.0
+        version: 6.2.0(@opentelemetry/api@1.9.1)
+      '@opentelemetry/api':
+        specifier: ^1.9.1
+        version: 1.9.1
+      '@opentelemetry/otlp-transformer':
+        specifier: ^0.222.0
+        version: 0.222.0(@opentelemetry/api@1.9.1)
+      '@opentelemetry/resources':
+        specifier: ^2.11.0
+        version: 2.11.0(@opentelemetry/api@1.9.1)
+      '@opentelemetry/sdk-trace-base':
+        specifier: ^2.11.0
+        version: 2.11.0(@opentelemetry/api@1.9.1)
       esbuild:
         specifier: ^0.24.0
         version: 0.24.2
@@ -72,6 +87,9 @@ importers:
 
   apps/worker:
     dependencies:
+      '@lanefoundry/gatelane-engine':
+        specifier: workspace:*
+        version: link:../../packages/gatelane-engine
       hono:
         specifier: ^4.5.0
         version: 4.13.5
@@ -1023,6 +1041,24 @@ packages:
   '@jridgewell/resolve-uri@3.1.2':
     resolution: {integrity: sha512-bRISgCIjP20/tbWSPWMEi54QVPRZExkuD9lJL+UIxUKtwVJA8wW1Trb1jMs1RFXo1CBTNZ/5hpC9QvmKWdopKw==}
     engines: {node: '>=6.0.0'}
+
+  '@langfuse/client@6.2.0':
+    resolution: {integrity: sha512-24qRVjHDcblI4AiYk0dL3HDvkFbFPAXEzS8Li31Lr6J2V4Ng7UdwM4Xq0yMGcssUooxD8D5G7ocXZFR9s67ACw==}
+    engines: {node: '>=22'}
+    peerDependencies:
+      '@opentelemetry/api': ^1.9.0
+
+  '@langfuse/core@6.2.0':
+    resolution: {integrity: sha512-aZU4zZx6ZSVRvrWFIX9SXsd4A7V5AOxVSJOmayxOocQRIRxMkwyW0r9QoGFhTscoccxMkLkevaFCIYhY0sA5Hg==}
+    engines: {node: '>=22'}
+    peerDependencies:
+      '@opentelemetry/api': ^1.9.0
+
+  '@langfuse/tracing@6.2.0':
+    resolution: {integrity: sha512-2CRTxe/JRGBgxP/vpqIYgqhwbUXWh+tekQtp4a3w7p0BTB1+NNF8P6Ho3NVC5cgiMaSv7cIrP2eW/gWetloIcg==}
+    engines: {node: '>=22'}
+    peerDependencies:
+      '@opentelemetry/api': ^1.9.0
 
   '@jridgewell/sourcemap-codec@1.6.0':
     resolution: {integrity: sha512-T7jf+5zgsZHwNJ4lvQ7/aezbyk0nNX+zJVWpmHA7VYsEx7a7qr5Rg5IbtJFqkgze5Y2sruq1RUY8Q837Od7iFw==}
@@ -3326,6 +3362,22 @@ snapshots:
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:
       '@jridgewell/sourcemap-codec': 1.6.0
+  '@langfuse/client@6.2.0(@opentelemetry/api@1.9.1)':
+    dependencies:
+      '@langfuse/core': 6.2.0(@opentelemetry/api@1.9.1)
+      '@langfuse/tracing': 6.2.0(@opentelemetry/api@1.9.1)
+      '@opentelemetry/api': 1.9.1
+      mustache: 4.2.0
+
+  '@langfuse/core@6.2.0(@opentelemetry/api@1.9.1)':
+    dependencies:
+      '@opentelemetry/api': 1.9.1
+
+  '@langfuse/tracing@6.2.0(@opentelemetry/api@1.9.1)':
+    dependencies:
+      '@langfuse/core': 6.2.0(@opentelemetry/api@1.9.1)
+      '@opentelemetry/api': 1.9.1
+
       '@jridgewell/trace-mapping': 0.3.31
 
   '@jridgewell/remapping@2.3.5':

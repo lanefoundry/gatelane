@@ -7,21 +7,50 @@ import { PromotionsPage } from "./pages/Promotions";
 import { CanaryPage } from "./pages/Canary";
 import { ScanPage } from "./pages/Scan";
 import { AuditLogPage } from "./pages/AuditLog";
+import { TracesPage } from "./pages/Traces";
+import { TraceDetailPage } from "./pages/TraceDetail";
+import { SessionsPage, SessionDetailPage } from "./pages/Sessions";
+import { ScoresPage } from "./pages/Scores";
+import { MetricsPage } from "./pages/Metrics";
+import { EvalDatasetsPage, EvalDatasetDetailPage } from "./pages/EvalDatasets";
+import { AnnotationQueuesPage, QueueDetailPage } from "./pages/Annotation";
+import { EvaluatorsPage } from "./pages/Evaluators";
+import { ModelPricesPage } from "./pages/ModelPrices";
+import { PromptsPage, PromptDetailPage } from "./pages/Prompts";
+import { PlaygroundPage } from "./pages/Playground";
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 1 } },
 });
 
 function Router() {
-  const [hash, setHash] = useState(window.location.hash || "#captures");
+  const [hash, setHash] = useState(window.location.hash || "#traces");
 
   useEffect(() => {
-    const onHashChange = () => setHash(window.location.hash || "#captures");
+    const onHashChange = () => setHash(window.location.hash || "#traces");
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
-  switch (hash) {
+  // Routes with a parameter or query: #trace/<id>, #session/<id>, #traces?sessionId=...
+  const [path = "", rawQuery = ""] = hash.split("?", 2);
+  if (path.startsWith("#trace/")) return <TraceDetailPage key={path} id={decodeURIComponent(path.slice(7))} />;
+  if (path.startsWith("#session/")) return <SessionDetailPage key={path} id={decodeURIComponent(path.slice(9))} />;
+  if (path.startsWith("#eval-dataset/")) return <EvalDatasetDetailPage key={path} name={decodeURIComponent(path.slice(14))} />;
+  if (path.startsWith("#prompt/")) return <PromptDetailPage key={path} name={decodeURIComponent(path.slice(8))} />;
+  if (path.startsWith("#queue/")) return <QueueDetailPage key={path} id={decodeURIComponent(path.slice(7))} />;
+  if (path === "#playground") return <PlaygroundPage key={hash} query={new URLSearchParams(rawQuery)} />;
+  if (path === "#traces") return <TracesPage key={hash} query={new URLSearchParams(rawQuery)} />;
+
+  switch (path) {
+    case "#sessions": return <SessionsPage />;
+    case "#metrics": return <MetricsPage />;
+    case "#scores": return <ScoresPage />;
+    case "#eval-datasets": return <EvalDatasetsPage />;
+    case "#annotation": return <AnnotationQueuesPage />;
+    case "#evaluators": return <EvaluatorsPage />;
+    case "#prompts": return <PromptsPage />;
+    case "#model-prices": return <ModelPricesPage />;
     case "#captures": return <CapturesPage />;
     case "#datasets": return <DatasetsPage />;
     case "#replay-runs": return <ReplayRunsPage />;
@@ -29,7 +58,7 @@ function Router() {
     case "#canary": return <CanaryPage />;
     case "#scan": return <ScanPage />;
     case "#audit-log": return <AuditLogPage />;
-    default: return <CapturesPage />;
+    default: return <TracesPage query={new URLSearchParams()} />;
   }
 }
 

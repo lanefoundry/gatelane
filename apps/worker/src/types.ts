@@ -7,6 +7,8 @@ export interface Env {
   GATELANE_JUDGE_PROVIDER: string;
   GATELANE_JUDGE_API_KEY: string;
   GATELANE_JUDGE_MODEL: string;
+  /** Optional base URL for an OpenAI-compatible or proxied judge endpoint. */
+  GATELANE_JUDGE_BASE_URL?: string;
 }
 
 export interface CaptureRecord {

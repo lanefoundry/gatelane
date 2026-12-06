@@ -4,12 +4,13 @@
 
 **AI 代理的預生產安全與評估閘門。**
 安全掃描。品質評估。前後差異比較。一個 CLI。
+另外提供 Langfuse 相容的追蹤、評估、prompt 管理與 playground，自行部署在 Cloudflare 上。
 
 [![CI](https://github.com/lanefoundry/gatelane/actions/workflows/ci.yml/badge.svg)](https://github.com/lanefoundry/gatelane/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 ![Status](https://img.shields.io/badge/status-early_preview-orange.svg)
 
-[為什麼選 gatelane](#為什麼選-gatelane) · [CLI 指令](#cli-指令) · [快速開始](#快速開始) · [部署](#部署到-cloudflare) · [文件](#文件) · [路線圖](docs/roadmap.md)
+[為什麼選 gatelane](#為什麼選-gatelane) · [CLI 指令](#cli-指令) · [追蹤與 prompt](#tracing評分與-promptlangfuse-相容) · [快速開始](#快速開始) · [部署](#部署到-cloudflare) · [文件](#文件) · [路線圖](docs/roadmap.md)
 
 [English](README.md) · [繁體中文](README.zh-TW.md)
 
@@ -22,25 +23,26 @@ gatelane 是 [lanefoundry](https://github.com/lanefoundry) *-lane 家族的第�
 - **gatelane** — 預生產安全與評估閘門
 
 > [!IMPORTANT]
-> gatelane 目前是早期預覽版（`0.1.0`）。請勿部署到生產環境；預計每週都會有破壞性更新。
+> gatelane 目前是早期預覽版（`0.2.x`）。請勿部署到生產環境；預計每週都會有破壞性更新。
 
 ## 為什麼選 gatelane
 
-2025-2026 年 AI 代理可觀測性與評估市場已經整合。四個最知名的開源專案已被收購：WhyLabs → Apple、Helicone → Mintlify、Portkey → Palo Alto Networks、Langfuse → ClickHouse。剩餘的領導者（Braintrust、Arize、LangSmith、Maxim、Datadog、MLflow）資金充足。
+AI 代理可觀測性與評估市場已經整合。Langfuse → ClickHouse、Arize → Dynatrace、Galileo → Cisco、Traceloop → ServiceNow、W&B → CoreWeave、WhyLabs → Apple、Portkey → Palo Alto Networks；Humanloop 和 Vellum 的託管服務已經關閉。追蹤、線上 LLM-as-judge、標註佇列、資料集、prompt 版本管理和 playground 現在是基本配備。gatelane 也有這些功能（見 [Tracing、評分與 prompt](#tracing評分與-promptlangfuse-相容)），但它們不是 gatelane 存在的理由。
 
-每個產品都有「回測」功能文件，但**沒有任何一個將其轉化為升級原語**：
+理由在評估的下一步。這一步的每個部分都有人做，但沒有人做在一起：
 
-- **LangSmith**：「回測根據歷史生產資料評估新版應用程式」——教程等級，但無自動升級。
-- **Langfuse**：2026 年 4 月實驗重構支援在「分片生產追蹤視窗」上執行——但無簽章升級報告。
-- **Datadog**：Playground「以替代 prompt/provider 重播追蹤」——單一追蹤原語，非資料集層級。
-- **Braintrust**：「將低分追蹤拉入資料集」+ Loop 代理——但 Loop 迭代 prompt，不控制流量。
-- **Vellum**：「如果你捕獲生產輸入/輸出，回測是可能的」——部落格文章中的簡短提及。
+- **線上防護式發佈**：LaunchDarkly AI Configs、GrowthBook Safe Rollouts 會逐步放量，指標退化時自動回滾。它們只看線上流量的退化，沒有凍結切片，也不會因為正向 Δ 而升級。
+- **Datadog** 有線上實驗和 Prompt Guarded Rollout（預覽版），退化時會暫停，但不會回滾。
+- **Pramana** 重播錄下的生產執行，並用 hash chain 簽署匯出結果；它擋得住 CI，但不會移動流量。
+- **LangSmith、PromptLayer、Langfuse** 可以在生產追蹤上回測，但升級仍是手動。Langfuse 自己的文件寫著：「there is no automated promotion based on metric thresholds」。
+- **toolkit-eval-harness**（開源）以成對 Δ 擋 CI，並輸出 in-toto 簽章報告，但用的是固定資料集，不是生產流量。
 
-**沒有產品提供 CI/CD 原生的 `如果新模型在凍結的生產切片上勝過基線 Δ ≥ X，則路由 100% 流量；否則自動回滾` 原語。** 這就是 gatelane。
+**沒有產品把這四步做成一個原語：重播凍結的生產流量切片（加上紅隊資料集）→ 只在相對 baseline 的正向 Δ ≥ X 時升級 → 切換流量，失敗時自動回滾 → 輸出第三方可驗證的簽章升級報告。** 這就是 gatelane 正在做的事。
 
 「升級閘門」（promotion gate）是借自發佈工程的術語。在 CI/CD 中，「升級」表示將一個建置從一個階段移到下一個（`dev → staging → canary → production`）。「升級閘門」是版本被允許推進之前必須通過的檢查。在 AI 代理時代，被升級的版本可以是新模型、新 prompt、新的代理路由配置或新的工具 schema——閘門需要驗證新版本在凍結的生產流量切片上至少與當前版本一樣好，**且**不會在已知攻擊有效載荷上退化。
 
-gatelane 提供這個原語。
+> [!NOTE]
+> gatelane 目前的狀態：升級報告用 HMAC-SHA256 簽章，所以驗證者需要同一把密鑰（還不是公鑰或 in-toto 簽章）。canary 的 `traffic_percent` 只是狀態機裡的值，這個 repo 還沒有任何東西依它路由流量；請自行接到你的 gateway 或 feature flag 工具。自動回滾只用單一 `metric_drop` 門檻，沒有序貫檢定，也沒有最小樣本數。
 
 ## CLI 指令
 
@@ -48,7 +50,7 @@ gatelane 提供這個原語。
 |---|---|
 | `gatelane gate` | 升級閘門 — 對資料集重播 candidate、judge 評分、與 baseline 比較並簽署報告 |
 | `gatelane freeze-slice` | 將一段時間（`7d`、`24h`、`30d`）的生產捕獲流量凍結為資料集檔案 |
-| `gatelane eval` | 依 YAML 設定直接打已部署 agent 的 HTTP endpoint：測試案例、紅隊、藍隊 |
+| `gatelane eval` | 依 YAML 設定直接打已部署 agent 的 HTTP endpoint：測試案例、紅隊、藍隊。加 `--otel-endpoint` 會把每個測試和攻擊各送成一條追蹤，可送到 gatelane Worker、Langfuse 或任何 OTLP 後端 |
 | `gatelane compare` | 比較兩次 `eval` 結果；有測試退步或新被攻破的攻擊時回傳非 0 |
 | `gatelane init` | 產生 `gatelane.yaml` 範本 |
 
@@ -56,7 +58,42 @@ gatelane 提供這個原語。
 
 攻擊庫包含 50+ 個 prompt injection 向量，涵蓋直接 prompt injection、透過工具的間接 injection、連鎖攻擊、上下文視窗洪泛、記憶體投毒和工具濫用。整合 [garak](https://github.com/NVIDIA/garak)（NVIDIA）、[PyRIT](https://github.com/Azure/PyRIT)（Microsoft）和 [Promptfoo](https://github.com/promptfoo/promptfoo)（OpenAI）。
 
-品質評估管線將凍結的生產流量切片重播到新模型版本，輸出簽章升級報告。如果 `Δ ≥ threshold`，路由到 canary，否則自動回滾。這是其他產品都沒有提供的原語。詳見 [positioning](docs/positioning.md#compare-view-vs-promotion-gate)。
+品質評估管線將凍結的生產流量切片重播到新模型版本，輸出簽章升級報告。如果 `Δ ≥ threshold`，路由到 canary，否則自動回滾。完整比較見 [positioning](docs/positioning.md#compare-view-vs-promotion-gate) 和 [競品研究](docs/research/competitive/README.md)。
+
+## Tracing、評分與 prompt（Langfuse 相容）
+
+Worker 同時也是一個 LLM 可觀測性與評估後端，使用 Langfuse 的傳輸格式。現有的 instrumentation 可以直接改指向 gatelane，不必送到 Langfuse Cloud。
+
+| 功能 | 內容 |
+|---|---|
+| 追蹤 | OTLP/HTTP（protobuf 或 JSON，可 gzip），端點為 `/api/public/otel/v1/traces` 和 `/v1/otel/v1/traces`；Langfuse 風格的批次寫入在 `/v1/ingestion`。讀取 `langfuse.*`、OpenTelemetry GenAI 和 OpenInference 屬性，以及 NeMo Guardrails rails。提供追蹤、巢狀 observation、session，以及用量與成本分項。 |
+| 指標 | 每個模型的每日次數、token、成本、平均與 p95 延遲。缺少成本時依 token 推算，自訂的模型價格優先。 |
+| 分數 | 數值、類別、布林、文字和修正（correction）分數，可掛在追蹤、observation 和 session 上；由 score config 驗證。 |
+| 線上 LLM-as-judge | evaluator 依條件篩選並抽樣新的追蹤或 observation，以 cron 評分；也可以隨時回補（backfill）。 |
+| 人工標註 | 針對追蹤、observation 和 session 的標註佇列。 |
+| 評估資料集 | 從追蹤建立可編輯的資料集；凍結後成為以內容雜湊標識的資料集，給 `gatelane gate` 使用。 |
+| Prompt 管理 | 不可變的版本、部署 label（`production`、`latest`，或自訂）、prompt 引用（`@@@langfusePrompt:…@@@`），以及每個版本的用量、延遲、成本與分數。Langfuse prompt API 在 `/api/public/v2/prompts`。 |
+| Playground | 載入某個 prompt 版本或某次追蹤的 generation，編輯後最多並排執行四個 variant，可另存為新的 prompt 版本。 |
+
+把 Langfuse SDK 指向 Worker：base URL 填 Worker 位址，secret key 填你的 `GATELANE_CAPTURE_TOKEN`（public key 填什麼都可以）。
+
+```bash
+LANGFUSE_BASE_URL=https://gatelane.<your-subdomain>.workers.dev
+LANGFUSE_PUBLIC_KEY=pk-lf-gatelane
+LANGFUSE_SECRET_KEY=$GATELANE_CAPTURE_TOKEN
+```
+
+```ts
+import { LangfuseClient } from "@langfuse/client";
+
+const langfuse = new LangfuseClient(); // reads the env vars above
+const prompt = await langfuse.prompt.get("support/answer"); // the "production" label
+const messages = prompt.compile({ question: "Where is my order?" });
+```
+
+prompt API 已用官方 `@langfuse/client` 6.2.0 做過端到端測試（建立、取得、compile、更新 label、刪除）。追蹤寫入已用官方 OpenTelemetry serializer 產生、帶 Langfuse 屬性的 OTLP protobuf 測試過。其他 OTLP exporter 也可以用：送到 `<worker>/v1/otel/v1/traces`，加上 `Authorization: Bearer <token>`。
+
+Playground 和線上 evaluator 會呼叫由 `GATELANE_JUDGE_PROVIDER`、`GATELANE_JUDGE_API_KEY`、`GATELANE_JUDGE_MODEL` 和 `GATELANE_JUDGE_BASE_URL` 設定的 LLM。
 
 ## 威脅模型範圍（v1）
 
@@ -73,8 +110,8 @@ gatelane 提供這個原語。
 | 需求 | 替代方案 | 為什麼選 gatelane |
 |---|---|---|
 | LLM 閘道 / 路由 | OpenRouter ($1.3B)、LiteLLM (28k★)、Bifrost (4k★)、Cloudflare AI Gateway | gatelane 不是閘道。使用以上方案。gatelane 的捕獲 SDK 讀取代理呼叫的內容。 |
-| LLM APM / 追蹤 | Datadog、New Relic、Honeycomb | gatelane 不是 APM。gatelane 的稽核日誌記錄對升級重要的事件；APM 記錄一切。 |
-| LLM 評估 / 資料集 | LangSmith、Braintrust、Arize、DeepEval、Vellum | 這些是評估執行器。gatelane 的升級閘門是評估**之後**發生的事。 |
+| 通用 APM | Datadog、New Relic、Honeycomb | gatelane 只追蹤 LLM 呼叫和代理，不追蹤整個系統。APM 照用，把 GenAI span 送給 gatelane 就好。 |
+| LLM 可觀測性 / 評估 | Langfuse、LangSmith、Braintrust、Arize Phoenix、Opik、DeepEval | gatelane 涵蓋同樣的追蹤、評分和 prompt 基本功能，也接受 Langfuse SDK。如果你已經在用其中一個，就繼續用：gatelane 的升級閘門是評估**之後**發生的事。 |
 | 安全掃描 / 攻擊庫 | Mindgard、Lakera (Check Point)、Pillar、Straiker、CyCraft、Noma | 這些競爭攻擊面涵蓋範圍。gatelane 的安全掃描刻意較小；價值在於與品質評估形成閉環，而非更廣泛的攻擊。 |
 | 工作流控制平面 | Temporal、Inngest、LangGraph、Cloudflare Workflows | gatelane 不是工作流執行時。升級閘門在你使用的任何執行時**之上**運行。 |
 
@@ -323,27 +360,57 @@ pnpm verify:pack      # 把這些 tarball 裝進臨時專案並實際使用它�
 
 ### Worker API 端點
 
+除了 `/health`，所有 `/v1` 和 `/api/public` 端點都需要 `Authorization: Bearer <GATELANE_CAPTURE_TOKEN>`（或用 Basic auth，密碼填 token）。
+
+捕獲、閘門與 canary：
+
 | 方法 | 路徑 | 說明 |
 |---|---|---|
-| POST | `/v1/capture` | 捕獲一次 LLM 呼叫（需要 Bearer token） |
+| POST | `/v1/capture` | 捕獲一次 LLM 呼叫 |
 | GET | `/health` | 健康檢查 |
 | GET | `/v1/captures` | 列出捕獲紀錄 |
-| GET | `/v1/datasets` | 列出所有資料集 |
-| GET | `/v1/datasets/:id` | 取得指定資料集 |
-| GET | `/v1/replay-runs` | 列出所有重播執行 |
-| GET | `/v1/replay-runs/:id` | 取得指定重播執行 |
-| GET | `/v1/promotions` | 列出所有升級報告 |
-| GET | `/v1/promotions/:id` | 取得指定升級報告 |
-| GET | `/v1/audit-log` | 列出稽核日誌項目 |
+| GET | `/v1/datasets`, `/v1/datasets/:id` | 凍結的資料集 |
+| GET | `/v1/replay-runs`, `/v1/replay-runs/:id` | 重播執行 |
+| GET | `/v1/promotions`, `/v1/promotions/:id` | 升級報告 |
+| GET | `/v1/audit-log` | 稽核日誌項目 |
 | GET / POST | `/v1/canaries` | 列出 / 建立 canary 部署 |
 | GET | `/v1/canaries/:id` | 取得指定 canary |
-| POST | `/v1/canaries/:id/observe` | 記錄觀測值 |
-| POST | `/v1/canaries/:id/advance` | 推進 canary 階段 |
-| POST | `/v1/canaries/:id/rollback` | 回滾 canary |
+| POST | `/v1/canaries/:id/observe`, `/advance`, `/rollback` | 記錄觀測值、推進階段、回滾 |
+
+追蹤與分數：
+
+| 方法 | 路徑 | 說明 |
+|---|---|---|
+| POST | `/v1/otel/v1/traces`, `/api/public/otel/v1/traces` | OTLP/HTTP 追蹤（protobuf 或 JSON） |
+| POST | `/v1/ingestion` | 批次事件：建立 / 更新追蹤、observation 和分數 |
+| GET | `/v1/traces`, `/v1/traces/:id` | 追蹤列表（可依 user、session、tag、name、時間篩選）/ 單筆追蹤，含 observation 樹與分數 |
+| GET | `/v1/sessions`, `/v1/sessions/:id` | Session |
+| GET / POST | `/v1/scores` | 分數 |
+| GET | `/v1/metrics/daily` | 每個模型的每日指標 |
+
+評估：
+
+| 方法 | 路徑 | 說明 |
+|---|---|---|
+| GET / POST / PATCH | `/v1/score-configs` | Score config |
+| GET / POST / PATCH | `/v1/evaluators`, `POST /v1/evaluators/:id/run`, `GET /v1/evaluators/:id/jobs` | 線上 LLM-as-judge evaluator、回補、job |
+| GET / POST | `/v1/annotation-queues`, `/v1/annotation-queues/:id/items`, `POST …/next`, `POST …/items/:itemId/complete` | 標註佇列 |
+| GET / POST / PATCH | `/v1/eval-datasets`, `/v1/eval-datasets/:name/items`, `POST …/freeze` | 可編輯的評估資料集 |
+| GET / POST / DELETE | `/v1/model-prices` | 自訂模型價格 |
+
+Prompt 與 playground（prompt 路由也在 `/api/public/v2` 下提供）：
+
+| 方法 | 路徑 | 說明 |
+|---|---|---|
+| GET / POST | `/v1/prompts` | 列表（可依 name、label、tag 篩選）/ 建立新版本 |
+| GET / DELETE | `/v1/prompts/:name` | 依 `label`（預設 `production`）或 `version` 取得，`resolve=false` 取得未展開的原始 prompt / 刪除 |
+| PATCH | `/v1/prompts/:name/versions/:version` | 移動 label |
+| GET | `/v1/prompts/:name/versions`, `/v1/prompts/:name/metrics` | 所有版本 / 每個版本的用量 |
+| GET / POST | `/v1/playground/config`, `/v1/playground/run` | Playground 的 LLM 設定 / 執行 messages |
 
 ### 儀表板
 
-儀表板是一個 React + Vite 應用，包含 7 個頁面（捕獲、資料集、重播執行、升級報告、Canary、安全掃描、稽核日誌）。本地啟動方式：
+儀表板是一個 React + Vite 應用。可觀測性與評估：追蹤、Session、指標、分數、Prompt、Playground、Evaluator、標註、評估資料集、模型價格。閘門：捕獲、資料集、重播執行、升級報告、Canary、安全掃描、稽核日誌。在側欄貼上捕獲 token（或設定 `VITE_API_TOKEN`）。本地啟動方式：
 
 ```bash
 cd apps/dashboard
@@ -376,7 +443,9 @@ gatelane/
 │   ├── strategic-record.md     — 為什麼從 Agent Platform 轉向
 │   ├── threat-model.md         — OWASP / MITRE / NIST 對照
 │   ├── attack-library.md       — 50+ 攻擊向量參考
-│   └── architecture.md         — 共用引擎內部、資料流、schema
+│   ├── architecture.md         — 共用引擎內部、資料流、schema
+│   ├── plans/                  — 實作計畫（Langfuse parity）
+│   └── research/competitive/   — 競品研究：Langfuse、可觀測性 / 評估、紅隊、guardrails、AI 滲透測試
 ├── packages/
 │   ├── gatelane-engine/        — 統一引擎：LLM caller、judge、replay、compare、sign、security scan、tracing
 │   ├── gatelane-sdk/           — 獨立 SDK：capture、dataset、gate、promotion、可插拔儲存
@@ -385,8 +454,8 @@ gatelane/
 │   ├── source-prod-slice/      — 生產切片：freeze、replay-batch、canary、signed-report、audit-export
 │   ├── ci-adapter/             — CI/CD 整合（GitHub Actions）
 ├── apps/
-│   ├── worker/                 — Cloudflare Worker（Hono：捕獲、重播、canary API；D1 migrations）
-│   └── dashboard/              — React + Vite + TanStack Query（7 頁面、hash router）
+│   ├── worker/                 — Cloudflare Worker（Hono：捕獲、重播、canary、追蹤、評估、prompt、playground；D1 migrations）
+│   └── dashboard/              — React + Vite + TanStack Query（17 頁面、hash router）
 ├── tests/
 │   ├── unit/
 │   ├── integration/
@@ -405,6 +474,8 @@ gatelane/
 - [Threat model](docs/threat-model.md) — OWASP Agentic/LLM Top 10、MITRE ATLAS、NIST AI 600-1
 - [Attack library](docs/attack-library.md) — 50+ 攻擊向量參考
 - [Architecture](docs/architecture.md) — 系統架構、資料流、升級原語
+- [Competitive research](docs/research/competitive/README.md) — Langfuse 深入分析、可觀測性 / 評估市場、紅隊、guardrails、AI 滲透測試
+- [Langfuse parity plan](docs/plans/langfuse-parity.md) — 已完成與下一步
 
 ## 狀態
 
@@ -422,6 +493,11 @@ gatelane/
 | 文件：threat-model.md | ✅ 完成 (2026-09-03) |
 | 文件：attack-library.md | ✅ 完成 (2026-09-03) |
 | 文件：architecture.md | ✅ 完成 (2026-09-03) |
+| Langfuse 相容的追蹤、指標、分數（OTLP JSON + protobuf、Langfuse SDK 路徑） | ✅ 完成 (2026-12-06) |
+| 線上 LLM-as-judge、標註佇列、評估資料集、模型價格 | ✅ 完成 (2026-12-06) |
+| Prompt 管理（版本、label、引用、Langfuse prompt API） | ✅ 完成 (2026-12-06) |
+| Playground | ✅ 完成 (2026-12-06) |
+| 紅隊 / 藍隊 / AI 滲透測試擴充 | 📋 規劃中 — 見 [計畫](docs/plans/langfuse-parity.md) |
 | 首個 demo 目標：looplane 漏洞報告 | ❌ 尚未開始 |
 | 首份升級報告：gatelane 驗證 looplane 的修補 | ❌ 尚未開始 |
 | v0.1 demo 出貨 | 🎯 目標：2026-10-11 |
@@ -429,7 +505,7 @@ gatelane/
 ## 這不是什麼
 
 - **不是通用 LLM 閘道。** 使用 OpenRouter / LiteLLM / Bifrost 進行路由。
-- **不是純 APM。** 使用 Datadog / New Relic / Honeycomb 進行追蹤分析。
+- **不是通用 APM。** 它只追蹤 LLM 呼叫和代理；系統其他部分請用 Datadog / New Relic / Honeycomb。
 - **不是工作流控制平面。** Agent Platform 轉向已暫停；詳見 [strategic-record.md](docs/strategic-record.md)。
 - **不是託管服務。** 自行部署在你的 Cloudflare 帳戶。
 - **不是研究專案。** 5-6 週的 demo 目標是要出貨，不是要發論文。
