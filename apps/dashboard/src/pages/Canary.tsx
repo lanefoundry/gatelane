@@ -13,9 +13,27 @@ interface Observation {
   delta: number;
 }
 
+interface Moments { n: number; mean: number; variance: number }
+interface VariantStats { samples: number; metric: Moments; latency: Moments }
+interface CanaryDecision {
+  action: "promote" | "rollback" | "continue" | "hold";
+  reason: string;
+  delta: number | null;
+  interval: [number, number] | null;
+  zCritical: number;
+  informationFraction: number;
+  latencyDeltaMs: number | null;
+  candidate: VariantStats;
+  baseline: VariantStats;
+  at?: string;
+}
+
 interface CanaryRow {
   id: string;
   candidateRef: string;
+  baselineRef?: string | null;
+  rule?: { metric: string; min_samples: number; alpha: number; min_delta: number; max_latency_increase_ms?: number } | null;
+  lastDecision?: CanaryDecision | null;
   state: string;
   trafficPercent: number;
   startedAt: string;
@@ -24,6 +42,49 @@ interface CanaryRow {
   error: string | null;
   observations: Observation[];
   [key: string]: unknown;
+}
+
+const pct = (x: number) => `${(x * 100).toFixed(1)}%`;
+
+function SplitDetail({ canary }: { canary: CanaryRow }) {
+  const rule = canary.rule!;
+  const d = canary.lastDecision;
+  const fmt = (m: Moments) => (m.n === 0 ? "—" : rule.metric === "success" ? pct(m.mean) : m.mean.toFixed(3));
+  const cell = { padding: "6px 10px", borderBottom: "1px solid #f3f4f6", fontSize: 13 } as const;
+  return (
+    <div style={{ marginBottom: 12 }}>
+      <p style={{ fontSize: 13, color: "#4b5563", marginBottom: 8 }}>
+        Traffic now {canary.trafficPercent}% → {canary.candidateRef}, rest → {canary.baselineRef ?? "baseline"}. Rule: {rule.metric}, ≥{rule.min_samples} samples per side,
+        α {rule.alpha}, promote when Δ &gt; {rule.min_delta}
+        {rule.max_latency_increase_ms !== undefined ? `, roll back above +${rule.max_latency_increase_ms} ms` : ""}.
+      </p>
+      {!d ? (
+        <p style={{ fontSize: 13, color: "#9ca3af" }}>No decision yet: the cron decides once samples arrive.</p>
+      ) : (
+        <>
+          <table style={{ borderCollapse: "collapse", marginBottom: 8 }}>
+            <thead>
+              <tr>{["", "Samples", rule.metric === "success" ? "Success rate" : "Mean score", "Mean latency"].map((h) => <th key={h} style={{ ...cell, textAlign: "left", color: "#6b7280" }}>{h}</th>)}</tr>
+            </thead>
+            <tbody>
+              {(["candidate", "baseline"] as const).map((v) => (
+                <tr key={v}>
+                  <td style={cell}>{v}</td>
+                  <td style={cell}>{d[v].samples}</td>
+                  <td style={cell}>{fmt(d[v].metric)}</td>
+                  <td style={cell}>{d[v].latency.n ? `${d[v].latency.mean.toFixed(0)} ms` : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p style={{ fontSize: 13 }}>
+            <strong>{d.action}</strong> — {d.reason}
+            <span style={{ color: "#9ca3af" }}> (window {Math.round(d.informationFraction * 100)}% elapsed{d.at ? `, ${new Date(d.at).toLocaleString()}` : ""})</span>
+          </p>
+        </>
+      )}
+    </div>
+  );
 }
 
 function ObservationsDetail({ observations }: { observations: Observation[] }) {
@@ -161,7 +222,7 @@ export function CanaryPage() {
                 {canary.error && (
                   <p style={{ color: "#991b1b", fontSize: 13, marginBottom: 8 }}>{canary.error}</p>
                 )}
-                <ObservationsDetail observations={canary.observations ?? []} />
+                {canary.rule ? <SplitDetail canary={canary} /> : <ObservationsDetail observations={canary.observations ?? []} />}
               </div>
             );
           })()}

@@ -5,6 +5,7 @@
  * 3. Audit: log every state transition and auto-rollback.
  */
 import type { Env } from "./types.js";
+import { evaluateCanary, type SplitCanaryRow } from "./canary-split.js";
 
 interface CanaryRow {
   id: string;
@@ -20,6 +21,7 @@ interface CanaryRow {
   error: string | null;
   report: string;
   decision: string;
+  rule: string | null;
 }
 
 interface CaptureAgg {
@@ -105,7 +107,7 @@ async function recordObservation(
  */
 async function tickCanaries(db: D1Database): Promise<{ advanced: string[]; promoted: string[] }> {
   const { results } = await db.prepare(
-    `SELECT * FROM canary_deployments WHERE state = 'observing'`,
+    `SELECT * FROM canary_deployments WHERE state = 'observing' AND rule IS NULL`,
   ).all();
 
   const now = Date.now();
@@ -144,7 +146,7 @@ async function tickCanaries(db: D1Database): Promise<{ advanced: string[]; promo
  */
 async function autoObserve(db: D1Database): Promise<{ observed: string[]; rolledBack: string[] }> {
   const { results } = await db.prepare(
-    `SELECT * FROM canary_deployments WHERE state IN ('observing', 'canary')`,
+    `SELECT * FROM canary_deployments WHERE state IN ('observing', 'canary') AND rule IS NULL`,
   ).all();
 
   const observed: string[] = [];
@@ -214,6 +216,16 @@ export async function scheduled(env: Env): Promise<void> {
   const { observed, rolledBack } = await autoObserve(db);
   for (const id of rolledBack) {
     auditEntries.push({ canaryId: id, action: "auto_rollback", detail: "Metric threshold exceeded during scheduled observation" });
+  }
+
+  // 1b. Canaries with a statistical rule: decide from their split samples.
+  const { results: ruled } = await db.prepare(
+    `SELECT * FROM canary_deployments WHERE state IN ('observing', 'canary') AND rule IS NOT NULL`,
+  ).all();
+  for (const row of ruled as unknown as SplitCanaryRow[]) {
+    const d = await evaluateCanary(db, row);
+    if (d.action === "rollback") auditEntries.push({ canaryId: row.id, action: "auto_rollback", detail: d.reason });
+    if (d.action === "promote") auditEntries.push({ canaryId: row.id, action: "advance", detail: `Statistical promote → promoting: ${d.reason}` });
   }
 
   // 2. Tick: advance canaries whose observation window elapsed

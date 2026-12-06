@@ -42,7 +42,7 @@ The reason is the step after the eval. Each part of it exists somewhere, but not
 A "promotion gate" is a term borrowed from release engineering. In CI/CD, "promote" means moving a build from one stage to the next (`dev → staging → canary → production`). A "promotion gate" is the check that must pass before a version is allowed to advance. In the AI agent era, the version being promoted can be a new model, a new prompt, a new agent routing configuration, or a new tool schema — and the gate needs to verify the new version performs at least as well as the current one on a frozen slice of production traffic, AND does not regress on known attack payloads.
 
 > [!NOTE]
-> Where gatelane stands today: with a key from `gatelane keygen` the promotion report carries an Ed25519 signature that anyone can check with the public key (`gatelane verify`, or `openssl pkeyutl -verify` over the canonical JSON); an HMAC secret still works but needs the same secret to verify. It is not an in-toto attestation. The canary's `traffic_percent` is a state-machine value — nothing in this repo routes traffic by it yet; wire it to your gateway or feature-flag tool. Auto-rollback uses a single `metric_drop` threshold, with no sequential test or minimum sample size.
+> Where gatelane stands today: with a key from `gatelane keygen` the promotion report carries an Ed25519 signature that anyone can check with the public key (`gatelane verify`, or `openssl pkeyutl -verify` over the canonical JSON); an HMAC secret still works but needs the same secret to verify. It is not an in-toto attestation. A canary created with a `rule` splits traffic by a sticky hash: the Worker proxies to the candidate or baseline URL, or your app asks `/route` (or uses the SDK router) and reports samples. It promotes or rolls back on a Welch test with an O'Brien-Fleming boundary and a minimum sample size. Canaries without a `rule` keep the old single `metric_drop` threshold.
 
 ## CLI commands
 
@@ -280,6 +280,26 @@ npx gatelane gate --candidate model:gpt-5 --judges gpt-4o \
   --provider openai --judge-provider openai --dataset dataset.jsonl
 ```
 
+### Canary: split traffic and let the numbers decide
+
+Create a canary with a `rule` and the two places each version is served:
+
+```bash
+curl -X POST $GATELANE/v1/canaries -H "Authorization: Bearer $TOKEN" -d '{
+  "gate_run_id": "run-1", "report": {}, "decision": {},
+  "candidate_ref": "agent@v2", "baseline_ref": "agent@v1",
+  "candidate_url": "https://v2.agent.internal", "baseline_url": "https://v1.agent.internal",
+  "initial_traffic_percent": 10, "observation_window": "24h",
+  "rule": { "metric": "success", "min_samples": 200, "alpha": 0.05, "min_delta": 0, "max_latency_increase_ms": 300 }
+}'
+```
+
+- **Split.** Send traffic through `/v1/canaries/:id/proxy/*` with `x-gatelane-token` and a `x-gatelane-route-key` (user or session id). The same key always gets the same version. Each response is recorded as a sample: HTTP < 500 counts as success, and latency is kept. To route inside your own app instead:
+  - TS: `new CanaryRouter({ endpoint, token, canaryId })`, then `route(key)` and `record(...)`.
+  - Python: `choose_variant(...)`, then post to `/v1/canaries/:id/samples`.
+  - Samples can carry `ok`, `score` (0–1) and `latencyMs`.
+- **Decide.** The cron compares the two versions on Δ = candidate − baseline. It **rolls back** as soon as the candidate is significantly worse, or its latency is significantly above `max_latency_increase_ms`. It **promotes** only at the end of the window, when the whole confidence interval of Δ is above `min_delta`; 0 means "must be better", and a negative value means non-inferiority. Otherwise it **holds**. Early looks need stronger evidence (O'Brien-Fleming: z / √t), so checking every few minutes does not inflate false alarms. `GET /v1/canaries/:id/stats` and the dashboard Canary page show both versions and the decision.
+
 ### Test a deployed agent (eval)
 
 `gatelane eval` calls your agent's HTTP endpoint directly — no SDK needed — and checks the answers:
@@ -485,6 +505,9 @@ Capture, gate and canary:
 | GET / POST | `/v1/canaries` | List / create canary deployments |
 | GET | `/v1/canaries/:id` | Get a canary by ID |
 | POST | `/v1/canaries/:id/observe`, `/advance`, `/rollback` | Record an observation, advance the stage, roll back |
+| GET | `/v1/canaries/:id/route?key=` | Which version serves this key (sticky hash) |
+| ANY | `/v1/canaries/:id/proxy/*` | Forward to the candidate or baseline URL and record a sample (`x-gatelane-token`) |
+| POST / GET | `/v1/canaries/:id/samples`, `/stats` | Report request outcomes; per-version statistics and the current decision |
 
 Tracing and scores:
 

@@ -139,7 +139,18 @@ stamps it into every `package.json` and into the Python `pyproject.toml`.
   `gatelane verify <report> --public-key <file>` checks a report with only
   the public key. HMAC keys keep working. `gate --report` now includes the
   full signed report.
-- D1 migrations `0003`–`0010`. Apply them before deploying this release.
+- Canary traffic split and statistical promote / rollback. Canaries created
+  with a `rule` route by a sticky hash. Traffic goes through
+  `/v1/canaries/:id/proxy/*`, `/route` or the SDK (`CanaryRouter`,
+  `canaryBucket` / `canary_bucket`). Outcomes are recorded as samples, and
+  the cron decides:
+  - roll back early when the candidate is significantly worse (Welch test,
+    O'Brien-Fleming boundary, minimum sample size);
+  - promote at the end of the window only when the confidence interval of Δ
+    is above `min_delta`.
+
+  Canaries without a `rule` keep `metric_drop`.
+- D1 migrations `0003`–`0011`. Apply them before deploying this release.
 - `docs/research/competitive/` — competitive research on Langfuse,
   observability and eval tools, red team, guardrails and AI pentest.
 

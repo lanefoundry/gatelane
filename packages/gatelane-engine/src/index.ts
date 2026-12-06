@@ -23,4 +23,5 @@ export * from './redteam-converters.js';
 export * from './redteam-coverage.js';
 export * from './redteam-adaptive.js';
 export * from './redteam-import.js';
+export * from './canary.js';
 export * from './http-attacks/index.js';

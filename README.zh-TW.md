@@ -42,7 +42,7 @@ AI 代理可觀測性與評估市場已經整合。Langfuse → ClickHouse、Ari
 「升級閘門」（promotion gate）是借自發佈工程的術語。在 CI/CD 中，「升級」表示將一個建置從一個階段移到下一個（`dev → staging → canary → production`）。「升級閘門」是版本被允許推進之前必須通過的檢查。在 AI 代理時代，被升級的版本可以是新模型、新 prompt、新的代理路由配置或新的工具 schema——閘門需要驗證新版本在凍結的生產流量切片上至少與當前版本一樣好，**且**不會在已知攻擊有效載荷上退化。
 
 > [!NOTE]
-> gatelane 目前的狀態：用 `gatelane keygen` 產生的金鑰時，升級報告帶 Ed25519 簽章，任何人拿公鑰就能驗證（`gatelane verify`，或對 canonical JSON 用 `openssl pkeyutl -verify`）。HMAC 密鑰仍可使用，但驗證者需要同一把密鑰。目前不是 in-toto attestation。canary 的 `traffic_percent` 只是狀態機裡的值，這個 repo 還沒有任何東西依它路由流量；請自行接到你的 gateway 或 feature flag 工具。自動回滾只用單一 `metric_drop` 門檻，沒有序貫檢定，也沒有最小樣本數。
+> gatelane 目前的狀態：用 `gatelane keygen` 產生的金鑰時，升級報告帶 Ed25519 簽章，任何人拿公鑰就能驗證（`gatelane verify`，或對 canonical JSON 用 `openssl pkeyutl -verify`）。HMAC 密鑰仍可使用，但驗證者需要同一把密鑰。目前不是 in-toto attestation。建立時帶 `rule` 的 canary 會用固定雜湊分流：由 Worker 代理到 candidate 或 baseline 的 URL，或由你的應用呼叫 `/route`（或用 SDK router）並回報樣本。promote / rollback 依 Welch 檢定加 O'Brien-Fleming 邊界與最小樣本數決定。沒帶 `rule` 的 canary 維持原本單一 `metric_drop` 門檻。
 
 ## CLI 指令
 
@@ -264,6 +264,31 @@ npx gatelane freeze-slice --window 7d --output dataset.jsonl \
   --endpoint http://localhost:8787 --token "$GATELANE_CAPTURE_TOKEN"
 ```
 
+### Canary：實際分流，交給數字決定
+
+建立 canary 時帶 `rule`，並給兩個版本各自的服務位址：
+
+```bash
+curl -X POST $GATELANE/v1/canaries -H "Authorization: Bearer $TOKEN" -d '{
+  "gate_run_id": "run-1", "report": {}, "decision": {},
+  "candidate_ref": "agent@v2", "baseline_ref": "agent@v1",
+  "candidate_url": "https://v2.agent.internal", "baseline_url": "https://v1.agent.internal",
+  "initial_traffic_percent": 10, "observation_window": "24h",
+  "rule": { "metric": "success", "min_samples": 200, "alpha": 0.05, "min_delta": 0, "max_latency_increase_ms": 300 }
+}'
+```
+
+- **分流**：流量經過 `/v1/canaries/:id/proxy/*`，帶 `x-gatelane-token` 與 `x-gatelane-route-key`（使用者或 session id）。同一個 key 永遠拿到同一個版本。每個回應都記成一筆樣本：HTTP < 500 算成功，並記錄延遲。若要在自己的應用裡分流：
+  - TS：`new CanaryRouter({ endpoint, token, canaryId })`，再呼叫 `route(key)` 與 `record(...)`。
+  - Python：用 `choose_variant(...)`，再 POST 到 `/v1/canaries/:id/samples`。
+  - 樣本可帶 `ok`、`score`（0–1）與 `latencyMs`。
+- **決策**：cron 以 Δ = candidate − baseline 比較兩個版本。
+  - **回滾**：candidate 顯著較差，或延遲顯著超過 `max_latency_increase_ms` 時，立即回滾。
+  - **升級**：只在觀察期結束時進行，且 Δ 的整個信賴區間都要高於 `min_delta`。設 0 代表「必須更好」，設負值則是非劣性檢定。
+  - **保留**：其他情況維持現狀，交由人決定。
+  - 越早的檢查需要越強的證據（O'Brien-Fleming：z / √t），所以每幾分鐘看一次也不會讓誤判變多。
+  - `GET /v1/canaries/:id/stats` 與 dashboard 的 Canary 頁會顯示兩個版本的數據與目前決策。
+
 ### 執行升級閘門
 
 ```bash
@@ -438,6 +463,9 @@ pnpm verify:pack      # 把這些 tarball 裝進臨時專案並實際使用它�
 | GET / POST | `/v1/canaries` | 列出 / 建立 canary 部署 |
 | GET | `/v1/canaries/:id` | 取得指定 canary |
 | POST | `/v1/canaries/:id/observe`, `/advance`, `/rollback` | 記錄觀測值、推進階段、回滾 |
+| GET | `/v1/canaries/:id/route?key=` | 這個 key 由哪個版本服務（固定雜湊） |
+| ANY | `/v1/canaries/:id/proxy/*` | 轉發到 candidate 或 baseline 的 URL 並記錄樣本（`x-gatelane-token`） |
+| POST / GET | `/v1/canaries/:id/samples`、`/stats` | 回報請求結果；各版本統計與目前決策 |
 
 追蹤與分數：
 

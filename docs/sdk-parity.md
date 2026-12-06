@@ -52,6 +52,14 @@ Legend:
 | `promote()` decision | ✓ | · | same as `runGate()` |
 | `rollback()` decision | ✓ | · | same as `runGate()` |
 
+## Canary split
+
+| Surface | JS SDK | Python SDK | Wire format |
+|---|---|---|---|
+| `canaryBucket()` / `canary_bucket()` | ✓ | ✓ | same bucket as `GET /v1/canaries/:id/route` |
+| `chooseVariant()` / `choose_variant()` | ✓ | ✓ | n/a |
+| `CanaryRouter` (route + record samples) | ✓ | · | `GET /v1/canaries/:id`, `POST /v1/canaries/:id/samples` |
+
 ## Security scan
 
 | Surface | JS SDK | Python SDK | Wire format |
