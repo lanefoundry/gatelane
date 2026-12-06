@@ -73,6 +73,10 @@
       "types": "./dist/eval-otel.d.ts",
       "import": "./dist/eval-otel.js"
     },
+    "./redteam-report": {
+      "types": "./dist/redteam-report.d.ts",
+      "import": "./dist/redteam-report.js"
+    },
     "./http-attacks": {
       "types": "./dist/http-attacks/index.d.ts",
       "import": "./dist/http-attacks/index.js"

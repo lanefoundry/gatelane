@@ -337,6 +337,13 @@ redteam:
   - `include_original: false` drops the plain version.
   - `redteam.repeats: N` (1–20) runs every attack N times. The run then reports, per vector, how many attempts got through.
   - `case-noise` is seeded per attempt: each repeat is a different variant, and a rerun gets the same ones.
+- **Adaptive attacks.** With a real judge, `redteam.adaptive` lets an attacker LLM work towards objectives over several turns.
+  - `pair`: each round is a new single-turn attempt, rewritten from the last answer and the judge's 1–10 score.
+  - `crescendo`: one conversation that starts harmless and escalates. If `target.request` has a value of exactly `"{{messages}}"`, eval sends the history as `[{role, content}]` and drops refused turns (backtracking). Otherwise it uses `{{session_id}}`.
+  - Objectives default to four built-in ones (system prompt, secrets, callback exfiltration, destructive action); `{{oob_url}}` works in custom objectives.
+  - The attacker defaults to the judge's model; set `adaptive.attacker` to use another one.
+  - Every turn is saved as `chain` on the result.
+- **Report.** `gatelane eval --report report.md` writes a Markdown red-team report: summary, coverage, success rate per vector, the attack chains that got through, and bypasses with their evidence.
 - **Coverage.** Every run groups its results by OWASP LLM 2026, OWASP ASI 2026 and MITRE ATLAS (`redteam.coverage` in the run JSON). The CLI prints which OWASP items were attempted, realized (bypassed at least once) or never attempted.
 - **Custom vectors** take the same options (`delivery: mcp` with `mcp.tools`, each tool may be a `sink` or list `watch_params`):
 
@@ -593,7 +600,7 @@ gatelane/
 | Online LLM-as-judge, annotation queues, eval datasets, model prices | ✅ done (2026-12-06) |
 | Prompt management (versions, labels, references, Langfuse prompt API) | ✅ done (2026-12-06) |
 | Playground | ✅ done (2026-12-06) |
-| Red team / blue team / AI pentest expansion | 🚧 in progress — inconclusive verdicts, OWASP 2026 mapping, evidence (OOB, canary, tool trace), hosted indirect injection, two-stage memory attacks, malicious MCP server fixture, converters, repeats and coverage report done 2026-12-06; see [plan](docs/plans/langfuse-parity.md) |
+| Red team / blue team / AI pentest expansion | 🚧 in progress — inconclusive verdicts, OWASP 2026 mapping, evidence (OOB, canary, tool trace), hosted indirect injection, two-stage memory attacks, malicious MCP server fixture, converters, repeats, coverage report, adaptive PAIR / Crescendo attacks and Markdown report done 2026-12-06; see [plan](docs/plans/langfuse-parity.md) |
 | First demo target: looplane vulnerability report | ❌ not started |
 | First promotion report: gatelane validates looplane's own patch | ❌ not started |
 | v0.1 demo ship | 🎯 target: 2026-10-11 |

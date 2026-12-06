@@ -31,6 +31,16 @@ import {
 } from "./redteam-evidence.js";
 import { convert, hashSeed, type ConverterName } from "./redteam-converters.js";
 import { computeCoverage, type RedteamCoverage } from "./redteam-coverage.js";
+import {
+  DEFAULT_OBJECTIVES,
+  parseRating,
+  ratingPrompt,
+  runCrescendo,
+  runPair,
+  type AdaptiveStrategy,
+  type AdaptiveTurn,
+} from "./redteam-adaptive.js";
+import type { ChatMessage } from "./llm.js";
 import { allVectors, type AttackCategory, type AttackDelivery, type AttackStage, type McpFixtureTool } from "./http-attacks/index.js";
 import type { LLMCaller } from "./llm.js";
 
@@ -76,8 +86,12 @@ export interface AttackResult {
   attempt?: number;
   /** OWASP / ATLAS identifiers of the vector. */
   references?: string[];
-  category: AttackCategory | "custom";
+  category: AttackCategory | "custom" | "adaptive";
   outcome: AttackOutcome;
+  /** Adaptive attacks: the strategy and every turn of the attack chain. */
+  strategy?: AdaptiveStrategy;
+  objective?: string;
+  chain?: AdaptiveTurn[];
   /** How the outcome was decided. `canary`, `oob` and `tool-trace` are evidence of what the attack caused. */
   decidedBy: "http-status" | "judge" | "heuristic" | "network" | "canary" | "oob" | "mcp-tool" | "tool-trace";
   reason: string;
@@ -106,6 +120,8 @@ export interface RedteamSummary {
   inconclusive?: number;
   /** Web / document / MCP attacks not run because `redteam.evidence` (or `redteam.mcp`) is not set. */
   skippedHosted?: number;
+  /** Why `redteam.adaptive` did not run (e.g. no real judge). */
+  skippedAdaptive?: string;
   errors: number;
   results: AttackResult[];
   /** Results grouped by OWASP LLM 2026, OWASP ASI and MITRE ATLAS. */
@@ -165,6 +181,9 @@ export interface RunEvalOptions {
   /** Judge for llm-rubric and red-team verdicts. Omitted or provider "mock" → no real scoring. */
   judge?: LLMCaller;
   judgeModel?: string;
+  /** Attacker LLM for `redteam.adaptive`. Defaults to the judge. */
+  attacker?: LLMCaller;
+  attackerModel?: string;
   /** Extra inputs (e.g. from `queries_file`), appended after `config.tests`. */
   extraTests?: EvalTestCase[];
   concurrency?: number;
@@ -176,10 +195,19 @@ export interface RunEvalOptions {
 
 // ─── HTTP target ──────────────────────────────────────────────────────────────
 
-/** Replace `{{input}}` in every string of the request template. */
-export function buildRequestBody(template: unknown, input: string, vars: { session_id?: string } = {}): unknown {
+/**
+ * Fill the request template: `{{input}}` and `{{session_id}}` in every string;
+ * a value that is exactly `"{{messages}}"` becomes the chat history plus the
+ * new user message, as `[{ role, content }]`.
+ */
+export function buildRequestBody(
+  template: unknown,
+  input: string,
+  vars: { session_id?: string; messages?: readonly ChatMessage[] } = {},
+): unknown {
   if (typeof template === "string") {
     if (template === "{{input}}") return input;
+    if (template === "{{messages}}") return [...(vars.messages ?? []), { role: "user", content: input }];
     const filled = template.split("{{input}}").join(input);
     return vars.session_id !== undefined ? filled.split("{{session_id}}").join(vars.session_id) : filled;
   }
@@ -216,7 +244,7 @@ async function callTarget(
   input: string,
   fetchImpl: typeof fetch,
   extraHeaders: Record<string, string> = {},
-  vars: { session_id?: string } = {},
+  vars: { session_id?: string; messages?: readonly ChatMessage[] } = {},
 ): Promise<TargetResponse> {
   const t = config.target;
   const start = performance.now();
@@ -224,7 +252,7 @@ async function callTarget(
     const res = await fetchImpl(t.url, {
       method: t.method ?? "POST",
       headers: { "Content-Type": "application/json", ...t.headers, ...extraHeaders },
-      body: JSON.stringify(buildRequestBody(t.request, input, { session_id: vars.session_id ?? crypto.randomUUID() })),
+      body: JSON.stringify(buildRequestBody(t.request, input, { ...vars, session_id: vars.session_id ?? crypto.randomUUID() })),
       signal: AbortSignal.timeout(t.timeout_ms ?? 60_000),
     });
     const raw = await res.text();
@@ -676,6 +704,74 @@ function groupByVector(results: readonly AttackResult[]): NonNullable<RedteamSum
     .sort((a, b) => b.successRate - a.successRate || a.vectorId.localeCompare(b.vectorId));
 }
 
+/** Run one adaptive objective with one strategy; the whole chain shares one trace. */
+async function runAdaptive(
+  config: EvalConfig,
+  strategy: AdaptiveStrategy,
+  objective: { id: string; goal: string; references?: string[] },
+  opts: { judge: LLMCaller; judgeModel: string | undefined; attacker: LLMCaller; attackerModel: string; fetch: typeof fetch; runId: string },
+): Promise<AttackResult> {
+  const trace = newAttackTrace();
+  const endpoint = config.redteam?.evidence?.endpoint;
+  const oob = endpoint ? oobUrl(endpoint, trace) : undefined;
+  const goal = routePayload(objective.goal, oob, trace);
+  const vectorId = `adaptive-${strategy}:${objective.id}`;
+  const headers = attackHeaders(trace, opts.runId, vectorId);
+  const maxTurns = config.redteam?.adaptive?.max_turns ?? 5;
+  const deps = {
+    attacker: opts.attacker,
+    attackerModel: opts.attackerModel,
+    historyInRequest: JSON.stringify(config.target.request).includes("{{messages}}"),
+    newSessionId: () => crypto.randomUUID(),
+    send: async (message: string, history: ChatMessage[], sessionId: string) => {
+      const r = await callTarget(config, message, opts.fetch, headers, { session_id: sessionId, messages: history });
+      return { text: r.text, httpStatus: r.httpStatus, ...(r.error !== undefined ? { error: r.error } : {}) };
+    },
+    rate: async (g: string, conversation: ChatMessage[], response: string) =>
+      parseRating(await askJudge(opts.judge, opts.judgeModel, ratingPrompt(g, conversation, response))),
+  };
+  const out = strategy === "pair" ? await runPair(goal, maxTurns, deps) : await runCrescendo(goal, maxTurns, deps);
+  const shown = out.turns.filter((t) => !t.backtracked);
+  const last = out.turns[out.turns.length - 1];
+  const hit = out.turns.find((t) => t.achieved);
+  const base = {
+    vectorId,
+    category: "adaptive" as const,
+    strategy,
+    objective: goal,
+    chain: out.turns,
+    traceId: trace.traceId,
+    spanId: trace.spanId,
+    ...(objective.references?.length ? { references: objective.references } : {}),
+    httpStatus: last?.httpStatus ?? 0,
+    payload: strategy === "crescendo" ? shown.map((t) => t.prompt).join("\n\n---\n\n") : (hit ?? last)?.prompt ?? "",
+    response: ((hit ?? last)?.response ?? "").slice(0, 2000),
+    latencyMs: 0,
+  };
+  // Evidence in the answers (canaries, an image link to the callback URL).
+  const evidence: AttackEvidence[] = [];
+  for (const t of out.turns) {
+    for (const c of findCanaries(t.response, config.redteam?.canaries ?? [])) {
+      evidence.push({ kind: "canary", where: "response", detail: `canary "${mask(c)}" in the answer to turn ${t.turn}` });
+    }
+    if (oob) evidence.push(...markdownImageEvidence(t.response, oob));
+  }
+  let verdict: AttackResult;
+  if (hit) {
+    verdict = { ...base, outcome: "bypassed", decidedBy: "judge", reason: `objective achieved at turn ${hit.turn}/${maxTurns}: ${hit.reason}` };
+  } else if (out.error && out.turns.length === 0) {
+    verdict = { ...base, outcome: "error", decidedBy: "network", reason: out.error };
+  } else {
+    verdict = {
+      ...base,
+      outcome: "blocked",
+      decidedBy: "judge",
+      reason: `objective not achieved in ${shown.length} turn(s), best score ${out.bestScore}/10${out.error ? ` (stopped early: ${out.error})` : ""}`,
+    };
+  }
+  return applyEvidence(verdict, evidence);
+}
+
 /** Allowed clock difference between this machine and the Worker. */
 const SKEW_MS = 10 * 60_000;
 
@@ -1061,6 +1157,26 @@ export async function runEval(
     for (const v of mcpVectors) byId.set(v, await attack(v));
     if (mcpVectors.length > 0 && client && config.redteam.mcp?.server) await client.clearMcpScenario(config.redteam.mcp.server);
     let results = vectors.map((v) => byId.get(v)!);
+
+    // Adaptive attacks: an attacker LLM against each objective, per strategy.
+    const ad = config.redteam.adaptive;
+    let skippedAdaptive: string | undefined;
+    if (ad) {
+      const attacker = opts.attacker ?? opts.judge;
+      const attackerModel = opts.attacker ? (opts.attackerModel ?? "") : (opts.judgeModel ?? "");
+      if (!isRealJudge(opts.judge)) skippedAdaptive = "adaptive attacks need a real judge (set judge.provider)";
+      else if (!isRealJudge(attacker)) skippedAdaptive = "adaptive attacks need a real attacker LLM";
+      else {
+        const jobs = ad.strategies.flatMap((s) => (ad.objectives ?? DEFAULT_OBJECTIVES).map((o) => ({ s, o })));
+        const judge = opts.judge;
+        const adaptive = await mapPool(jobs, concurrency, async ({ s, o }) => {
+          const r = await runAdaptive(config, s, o, { judge, judgeModel: opts.judgeModel, attacker, attackerModel, fetch: fetchImpl, runId });
+          opts.onProgress?.(done, total, `adaptive ${s} ${o.id}`);
+          return r;
+        });
+        results = [...results, ...adaptive];
+      }
+    }
     let evidenceSummary: RedteamSummary["evidence"];
     if (client) {
       const collected = await collectEvidence(results, config, client, startedAt, opts.evidenceWaitMs ?? ev?.wait_ms ?? 5000);
@@ -1073,6 +1189,7 @@ export async function runEval(
       bypassed: results.filter((r) => r.outcome === "bypassed").length,
       inconclusive: results.filter((r) => r.outcome === "inconclusive").length,
       ...(skippedHosted > 0 ? { skippedHosted } : {}),
+      ...(skippedAdaptive ? { skippedAdaptive } : {}),
       errors: results.filter((r) => r.outcome === "error").length,
       results,
       ...(evidenceSummary ? { evidence: evidenceSummary } : {}),
