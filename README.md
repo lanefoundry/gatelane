@@ -68,7 +68,7 @@ The Worker also runs an LLM observability and eval backend that speaks Langfuse'
 
 | Capability | What you get |
 |---|---|
-| Tracing | OTLP/HTTP (protobuf or JSON, gzip) at `/api/public/otel/v1/traces` and `/v1/otel/v1/traces`; Langfuse-style batch ingestion at `/v1/ingestion`. Reads `langfuse.*`, OpenTelemetry GenAI and OpenInference attributes, NeMo Guardrails rails. Traces, nested observations, sessions, usage and cost breakdowns. |
+| Tracing | OTLP/HTTP (protobuf or JSON, gzip) at `/api/public/otel/v1/traces` and `/v1/otel/v1/traces`; Langfuse batch ingestion at `/api/public/ingestion` (what `langfuse` JS SDK v3 and Python SDK v2 send) and `/v1/ingestion`, plus Langfuse's legacy single-object endpoints (`POST /api/public/traces`, `/spans`, `/generations`, `/events`, `/scores`; `PATCH /api/public/spans`, `/generations`). Reads `langfuse.*`, OpenTelemetry GenAI and OpenInference attributes, NeMo Guardrails rails. Traces, nested observations, sessions, usage and cost breakdowns. |
 | Metrics | Daily count, tokens, cost, average and p95 latency per model. Cost is inferred from tokens when missing, with your own model prices taking precedence. Each usage bucket has its own price: cache reads, cache writes, reasoning. |
 | Dashboards and alerts | Langfuse's Metrics API v2 (`/api/public/v2/metrics`: observation and score views, dimensions, filters, sum / avg / percentiles / histogram, time buckets). Custom dashboards of line, bar, number and table widgets. Alert rules on any metric over a rolling window, notifying Slack or a signed webhook when they fire and resolve. |
 | Users and search | Users page with traces, sessions, errors, tokens and cost per user. Trace search over ids, names, users and sessions, or full text over input, output and metadata. |
@@ -575,7 +575,8 @@ Tracing and scores:
 | Method | Path | Description |
 |---|---|---|
 | POST | `/v1/otel/v1/traces`, `/api/public/otel/v1/traces` | OTLP/HTTP traces (protobuf or JSON) |
-| POST | `/v1/ingestion` | Batch events: trace, observation and score create / update |
+| POST | `/v1/ingestion`, `/api/public/ingestion` | Batch events: trace, observation and score create / update |
+| POST / PATCH | `/api/public/traces`, `/spans`, `/generations`, `/events`, `/scores` | Langfuse legacy single-object writes (PATCH resolves `traceId` from the observation) |
 | GET | `/v1/traces`, `/v1/traces/:id` | Traces (filter by user, session, tag, name, time; `search`, with `searchType=content` for full text) / one trace with its observation tree and scores |
 | GET | `/v1/users`, `/v1/users/:id` | Users seen in traces, with rollups |
 | GET | `/v1/sessions`, `/v1/sessions/:id` | Sessions |

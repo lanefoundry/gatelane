@@ -124,6 +124,20 @@
 - [x] Alerts（2026-12-06，`tests/integration/worker-alerts.test.ts` 4 tests）：單一指標 + 滾動時間窗 + 門檻，cron 評估，狀態轉換（firing / resolved）才通知，cooldown，Slack incoming webhook 或 HMAC 簽章 webhook（重試 3 次），URL 與 secret 加密；本機 webhook 實測。未用真實 Slack 測試
 - [x] 全文搜尋與 Users 頁（2026-12-06）：`/v1/traces?search=`（id、名稱、user、session；`searchType=content` 再搜 trace 與 observation 的 input / output / metadata，LIKE 跳脫 % _），`/v1/users`、`/v1/users/:id` 與 dashboard Users 頁；資料量大時全文搜尋沒有索引，會掃描
 
+## 實際專案驗證（2026-12-06）
+
+把三個專案自己的 Langfuse 寫入程式（用各專案安裝的 `langfuse` 套件，以 esbuild 打包後執行）指向本機 gatelane：
+
+| 專案 | 寫入方式 | 結果 |
+|---|---|---|
+| nobodyclimb（`backend/src/utils/langfuse.ts`） | `langfuse` 3.x SDK → `/api/public/ingestion` | 修正前 trace 全部遺失（404）；修正後 trace → span → generation 巢狀、`promptTokens` 對應 usage、成本推算、ERROR span、score 都正確 |
+| daodao（`daodao-worker/src/utils/langfuse.ts`） | `langfuse` 3.38.6 SDK → `/api/public/ingestion` | 修正後 input / output / metadata 正確 |
+| quidproquo（`src/lib/langfuse.ts`） | 直接呼叫舊版 `POST /api/public/traces`、`/spans`、`/scores` | 修正後 trace 更新會合併 metadata、span latency、score 正確 |
+
+- 找到的缺口：gatelane 原本只在 `/v1/ingestion` 與 OTLP 接收，Langfuse 3.x SDK 的 `/api/public/ingestion` 與舊版單筆端點都沒有掛上，已補（`tests/integration/worker-langfuse-legacy.test.ts`）
+- 三個專案的資料在 Users、Metrics API v2、全文搜尋上皆可查
+- 未做：用 `quidproquo/gatelane.yaml` 對正式站 `/api/chat` 跑 `gatelane eval`（會打正式環境並產生 LLM 費用）；未部署到各專案的 Cloudflare 環境
+
 ## 競品研究
 
 `docs/research/competitive/`（總覽見其 README）：01 Langfuse 功能拆解、02 可觀測性與 eval 競品、03 red team、04 blue team 與 guardrails、05 AI 滲透測試。每份都含開源專案（license、stars、最新 release）。

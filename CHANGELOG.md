@@ -182,6 +182,10 @@ stamps it into every `package.json` and into the Python `pyproject.toml`.
   it recovers, evaluated by the cron trigger (migration `0015`).
 - Users page and API; trace search over ids and names, or full text over
   input, output and metadata.
+- Langfuse write paths under `/api/public`: `/api/public/ingestion` (langfuse
+  JS SDK v3, Python SDK v2) and the legacy single-object endpoints
+  (`traces`, `spans`, `generations`, `events`, `scores`), found missing when
+  pointing three real projects' Langfuse clients at gatelane.
 - D1 migrations `0003`–`0015`. Apply them before deploying this release.
 - `docs/research/competitive/` — competitive research on Langfuse,
   observability and eval tools, red team, guardrails and AI pentest.
