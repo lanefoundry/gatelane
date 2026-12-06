@@ -55,7 +55,8 @@ evalApi.get("/model-prices", async (c) => {
   return c.json({
     prices: results.map((r) => ({
       id: r.id, modelPattern: r.model_pattern, inputPerMillion: r.input_per_million,
-      outputPerMillion: r.output_per_million, startDate: r.start_date ?? null, createdAt: r.created_at,
+      outputPerMillion: r.output_per_million, cacheReadPerMillion: r.cache_read_per_million ?? null,
+      cacheWritePerMillion: r.cache_write_per_million ?? null, startDate: r.start_date ?? null, createdAt: r.created_at,
     })),
   });
 });
@@ -66,13 +67,17 @@ evalApi.post("/model-prices", async (c) => {
   try { new RegExp(pattern); } catch { throw new ValidationError("modelPattern is not a valid regex"); }
   const input = Number(b.inputPerMillion ?? 0);
   const output = Number(b.outputPerMillion ?? 0);
-  if (!Number.isFinite(input) || !Number.isFinite(output) || input < 0 || output < 0) {
+  const optional = (v: unknown) => (v === undefined || v === null || v === "" ? null : Number(v));
+  const cacheRead = optional(b.cacheReadPerMillion);
+  const cacheWrite = optional(b.cacheWritePerMillion);
+  if ([input, output, cacheRead ?? 0, cacheWrite ?? 0].some((n) => !Number.isFinite(n) || n < 0)) {
     throw new ValidationError("prices must be non-negative numbers");
   }
   const id = crypto.randomUUID();
   await c.env.DB.prepare(
-    "INSERT INTO model_prices (id, model_pattern, input_per_million, output_per_million, start_date) VALUES (?, ?, ?, ?, ?)",
-  ).bind(id, pattern, input, output, s(b.startDate) ?? null).run();
+    `INSERT INTO model_prices (id, model_pattern, input_per_million, output_per_million, cache_read_per_million, cache_write_per_million, start_date)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).bind(id, pattern, input, output, cacheRead, cacheWrite, s(b.startDate) ?? null).run();
   return c.json({ id }, 201);
 });
 

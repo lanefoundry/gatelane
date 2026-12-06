@@ -155,12 +155,26 @@ stamps it into every `package.json` and into the Python `pyproject.toml`.
   `asType: "guardrail"`), `startObservation`, `updateCurrentTrace` and
   `wrapOpenAI` (chat completions and responses, streaming included). They send
   OTLP/HTTP JSON to the Worker or to Langfuse.
-- D1 migrations `0003`–`0011`. Apply them before deploying this release.
+- Cost inference prices each usage bucket separately, as Langfuse does:
+  cache reads at the cache-read price, cache writes at the cache-write
+  price, other input and output buckets (reasoning included) at the input
+  and output prices. Inferred per-bucket costs are stored in
+  `cost_details`. Custom model prices take optional
+  `cacheReadPerMillion` / `cacheWritePerMillion` (migration `0012`); when
+  missing, cached tokens are charged as input.
+- D1 migrations `0003`–`0012`. Apply them before deploying this release.
 - `docs/research/competitive/` — competitive research on Langfuse,
   observability and eval tools, red team, guardrails and AI pentest.
 
 ### Changed
 
+- The built-in price table covers current OpenAI, Anthropic and Gemini
+  models with their cache prices (list prices checked on 2026-12-06), and
+  dated model names such as `gpt-5-mini-2025-08-07` match their base
+  model. Fixed: `gpt-4o` was priced at $5 / $15 instead of $2.50 / $10.
+- Removed the unused `exportTurnsToOTel` (`otel-export.ts`) from the
+  engine. It was never exported; `gatelane eval --otel-endpoint` replaces
+  it.
 - README: the positioning claim is narrowed to the full combination no
   product ships (frozen production slice → positive Δ ≥ X → traffic
   shift with auto-rollback → signed report), the market list is updated,

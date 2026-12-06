@@ -29,7 +29,7 @@
 - [x] 可編輯 eval datasets：手動或從 trace / observation 加入、封存；freeze 成 content-hashed `datasets` 給 gate
 - [x] Model price table：未提供 cost 時依 tokens 推算；自訂價格（regex、start date）覆蓋內建表
 - [x] Dashboard：Evaluators、Annotation、Eval datasets、Model prices 頁；trace 頁「加入 dataset / 佇列」
-- [ ] 內建價格表仍是 engine 既有的舊型號（gpt-4o、claude-3-5 等），新模型需靠自訂價格
+- [x] 內建價格表（2026-12-06）：依 OpenAI、Anthropic、Google 官方價格頁更新現行型號與 cache 價格，帶日期後綴的型號名（`gpt-5-mini-2025-08-07`）對到基本型號；修正 gpt-4o 舊價
 
 ### P3.5 — Langfuse SDK 相容 — 完成 2026-12-06，worker 測試 31 個，dashboard 實測
 官方 Langfuse Python v5 / JS v6 SDK 只送 OTLP protobuf 到 `/api/public/otel/v1/traces`。
@@ -40,7 +40,7 @@
 - [x] `usage_details` / `cost_details`（migration `0005`）：Langfuse 互斥 bucket；ingestion API 支援 flat buckets、OpenAI usage schema、舊版 camelCase；OTLP 從 GenAI / OpenInference 拆出 cache read / creation 與 reasoning tokens，或直接讀 `langfuse.observation.usage_details` / `cost_details`
 - [x] 屬性對應補齊：`gen_ai.conversation.id`、`langfuse.prompt.*`、`llm.invocation_parameters`、更多 `gen_ai.request.*`、`mlflow.spanInputs/Outputs`、`model`；metadata 改依 Langfuse 版面（`attributes` / `resourceAttributes` / `scope`）；缺起訖時間依 Langfuse 規則補值
 - [x] Online evaluator 支援 observation-level（`target: "observation"`，依 type / name / model 篩選，變數多 `{{model}}`、`{{type}}`），trace-level 保留；`evaluator_jobs` 改以 (evaluator, trace, observation) 為鍵，既有資料由 migration 搬移
-- [ ] 成本推算仍以 tokens_in / tokens_out 乘單一價格，cache read 等 bucket 尚未分開定價（Langfuse 依 usage key 定價）
+- [x] 依 usage bucket 定價（2026-12-06，migration `0012`）：cache read、cache write、其他 input / output（含 reasoning）各自定價，推算的明細寫入 `cost_details`；自訂價格可設 cache read / write，未設時以 input 價計
 
 ### P4 — Prompt 管理 — 完成 2026-12-06，`tests/integration/worker-prompts.test.ts` 7 tests，dashboard 實測
 - [x] `prompts` / `prompt_labels` / `prompt_tags`（migration `0006`）：name + 不可變 version，text / chat（含 placeholder），config、commit message；labels 每個只指向一個版本，`latest` 自動指向最新版
@@ -59,7 +59,7 @@
 
 ### P6 — SDK 與文件
 - [x] TS / Py tracing SDK（2026-12-06，`tests/integration/sdk-tracing.test.ts` 3 tests、`test_tracing.py` 3 tests）：`trace` / `observe`（含 guardrail）/ `startObservation` / `wrapOpenAI`（含串流），OTLP JSON；Python 輸出已實際送進 Worker 驗證，guardrail 自動產生分數
-- [x] CLI `gatelane eval --otel-endpoint`（2026-12-06，`tests/integration/eval-otel-export.test.ts`）：每個測試案例與紅隊攻擊各一條 trace，OTLP/HTTP JSON、Langfuse 屬性、同一個 run 歸成一個 session；engine 新增 `./eval-otel`。原計畫的 `exportTurnsToOTel` 沒有在 engine exports 裡，CLI 也沒有 `Turn[]` 可送，且 span 之間沒有 parent 連結，故不採用，待決定修正或刪除
+- [x] CLI `gatelane eval --otel-endpoint`（2026-12-06，`tests/integration/eval-otel-export.test.ts`）：每個測試案例與紅隊攻擊各一條 trace，OTLP/HTTP JSON、Langfuse 屬性、同一個 run 歸成一個 session；engine 新增 `./eval-otel`。原計畫的 `exportTurnsToOTel` 沒有在 engine exports 裡，CLI 也沒有 `Turn[]` 可送，且 span 之間沒有 parent 連結，故不採用；已於 2026-12-06 刪除 `otel-export.ts`
 - [x] README（中英）定位更新：不再寫「not an APM」、差異化說法依研究 02 收窄並列出現況限制、新增 Langfuse 相容功能與 API 清單；CHANGELOG `[Unreleased]`
 - [x] `docs/positioning.md` 依研究 02 更正（2026-12-06，PR #9）：市場表、A–E 要素對照、收窄主張、現況限制與威脅兩節
 

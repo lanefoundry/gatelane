@@ -69,7 +69,7 @@ The Worker also runs an LLM observability and eval backend that speaks Langfuse'
 | Capability | What you get |
 |---|---|
 | Tracing | OTLP/HTTP (protobuf or JSON, gzip) at `/api/public/otel/v1/traces` and `/v1/otel/v1/traces`; Langfuse-style batch ingestion at `/v1/ingestion`. Reads `langfuse.*`, OpenTelemetry GenAI and OpenInference attributes, NeMo Guardrails rails. Traces, nested observations, sessions, usage and cost breakdowns. |
-| Metrics | Daily count, tokens, cost, average and p95 latency per model. Cost is inferred from tokens when missing, with your own model prices taking precedence. |
+| Metrics | Daily count, tokens, cost, average and p95 latency per model. Cost is inferred from tokens when missing, with your own model prices taking precedence. Each usage bucket has its own price: cache reads, cache writes, reasoning. |
 | Scores | Numeric, categorical, boolean, text and correction scores on traces, observations and sessions; score configs validate them. |
 | Online LLM-as-judge | Evaluators filter and sample new traces or observations and score them on a cron; backfill on demand. |
 | Human annotation | Annotation queues over traces, observations and sessions. |
@@ -558,7 +558,7 @@ Evals:
 | GET / POST / PATCH | `/v1/evaluators`, `POST /v1/evaluators/:id/run`, `GET /v1/evaluators/:id/jobs` | Online LLM-as-judge evaluators, backfill, jobs |
 | GET / POST | `/v1/annotation-queues`, `/v1/annotation-queues/:id/items`, `POST …/next`, `POST …/items/:itemId/complete` | Annotation queues |
 | GET / POST / PATCH | `/v1/eval-datasets`, `/v1/eval-datasets/:name/items`, `POST …/freeze` | Editable eval datasets |
-| GET / POST / DELETE | `/v1/model-prices` | Custom model prices |
+| GET / POST / DELETE | `/v1/model-prices` | Custom model prices (input, output, optional cache read / cache write, USD per 1M tokens) |
 
 Prompts and playground (the prompt routes are also served at `/api/public/v2`):
 
