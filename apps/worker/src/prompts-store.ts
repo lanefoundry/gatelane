@@ -96,7 +96,7 @@ function checkPrompt(type: PromptType, prompt: unknown): string | ChatMessage[] 
   });
 }
 
-async function labelsByVersion(env: Env, name: string): Promise<Map<number, string[]>> {
+export async function labelsByVersion(env: Env, name: string): Promise<Map<number, string[]>> {
   const { results } = await env.DB.prepare("SELECT label, version FROM prompt_labels WHERE name = ? ORDER BY label")
     .bind(name).all<{ label: string; version: number }>();
   const out = new Map<number, string[]>();
@@ -436,4 +436,229 @@ export async function promptMetrics(env: Env, name: string): Promise<VersionMetr
     });
   }
   return out;
+}
+
+// --- protected labels -----------------------------------------------------------
+
+export class LabelProtected extends Error {}
+
+export async function listProtectedLabels(env: Env): Promise<string[]> {
+  const { results } = await env.DB.prepare("SELECT label FROM prompt_protected_labels ORDER BY label").all<{ label: string }>();
+  return results.map((r) => r.label);
+}
+
+export async function protectLabel(env: Env, label: string): Promise<void> {
+  const [l] = checkLabels([label], "label");
+  if (!l) throw new ValidationError("label is required");
+  if (l === LATEST) throw new ValidationError('"latest" is set automatically and cannot be protected');
+  await env.DB.prepare("INSERT OR IGNORE INTO prompt_protected_labels (label) VALUES (?)").bind(l).run();
+}
+
+export async function unprotectLabel(env: Env, label: string): Promise<void> {
+  await env.DB.prepare("DELETE FROM prompt_protected_labels WHERE label = ?").bind(label).run();
+}
+
+/** Throw unless the caller is an admin or none of `labels` is protected. */
+export async function assertLabelsChangeable(env: Env, labels: Iterable<string>, admin: boolean): Promise<void> {
+  if (admin) return;
+  const wanted = new Set(labels);
+  if (wanted.size === 0) return;
+  const hit = (await listProtectedLabels(env)).filter((l) => wanted.has(l));
+  if (hit.length) {
+    throw new LabelProtected(`label${hit.length > 1 ? "s" : ""} ${hit.map((l) => `"${l}"`).join(", ")} protected: only an admin token may change ${hit.length > 1 ? "them" : "it"}`);
+  }
+}
+
+/** Labels carried by the versions a delete would remove. */
+export async function labelsOfVersions(env: Env, name: string, opts: { version?: number; label?: string }): Promise<string[]> {
+  const map = await labelsByVersion(env, name);
+  if (opts.label !== undefined) return map.size ? [opts.label] : [];
+  if (opts.version !== undefined) return map.get(opts.version) ?? [];
+  return [...map.values()].flat();
+}
+
+// --- v3 list ------------------------------------------------------------------
+
+export interface PromptMetaV3 {
+  name: string;
+  type: PromptType;
+  tags: string[];
+  latestVersion: number;
+  latestVersionCreatedAt: string;
+  productionVersion: number | null;
+  productionVersionCreatedAt: string | null;
+}
+
+type V3Condition = { type: string; column: string; operator: string; value?: unknown; key?: string };
+type V3Version = { id: string; name: string; type: string; version: number; labels: string[]; tags: string[]; config: Record<string, unknown>; createdAt: string; updatedAt: string };
+
+function likeMatch(hay: string, pattern: string, mode: "contains" | "starts" | "ends"): boolean {
+  // `%` / `_` are SQL wildcards, backslash escapes them, as in Langfuse.
+  let re = "";
+  for (let i = 0; i < pattern.length; i++) {
+    const ch = pattern[i]!;
+    if (ch === "\\" && i + 1 < pattern.length) { re += pattern[++i]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); continue; }
+    re += ch === "%" ? ".*" : ch === "_" ? "." : ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+  const src = mode === "starts" ? `^${re}` : mode === "ends" ? `${re}$` : re;
+  return new RegExp(src, "is").test(hay);
+}
+
+function stringOp(actual: string | undefined, op: string, value: unknown): boolean {
+  const v = typeof value === "string" ? value : "";
+  const a = actual ?? "";
+  switch (op) {
+    case "=": return a === v;
+    case "contains": return likeMatch(a, v, "contains");
+    case "does not contain": return !likeMatch(a, v, "contains");
+    case "starts with": return likeMatch(a, v, "starts");
+    case "ends with": return likeMatch(a, v, "ends");
+    case "is not empty": return a !== "";
+    default: throw new ValidationError(`unsupported string operator "${op}"`);
+  }
+}
+
+function matchCondition(v: V3Version, c: V3Condition): boolean {
+  const list = (x: unknown) => {
+    if (!Array.isArray(x) || x.length === 0 || x.some((i) => typeof i !== "string")) {
+      throw new ValidationError(`filter on ${c.column}: value must be a non-empty string array`);
+    }
+    return x as string[];
+  };
+  switch (c.type) {
+    case "string": {
+      if (!["id", "name", "type"].includes(c.column)) throw new ValidationError(`string filter: unknown column "${c.column}"`);
+      return stringOp(v[c.column as "id" | "name" | "type"], c.operator, c.value);
+    }
+    case "stringOptions": {
+      if (!["id", "name", "type"].includes(c.column)) throw new ValidationError(`stringOptions filter: unknown column "${c.column}"`);
+      const has = list(c.value).includes(v[c.column as "id" | "name" | "type"]);
+      if (c.operator === "any of") return has;
+      if (c.operator === "none of") return !has;
+      throw new ValidationError(`unsupported stringOptions operator "${c.operator}"`);
+    }
+    case "number": {
+      if (c.column !== "version") throw new ValidationError(`number filter: unknown column "${c.column}"`);
+      const x = Number(c.value);
+      if (!Number.isFinite(x)) throw new ValidationError("number filter: value must be a number");
+      switch (c.operator) {
+        case "=": return v.version === x;
+        case ">": return v.version > x;
+        case "<": return v.version < x;
+        case ">=": return v.version >= x;
+        case "<=": return v.version <= x;
+        default: throw new ValidationError(`unsupported number operator "${c.operator}"`);
+      }
+    }
+    case "datetime": {
+      if (c.column !== "createdAt" && c.column !== "updatedAt") throw new ValidationError(`datetime filter: unknown column "${c.column}"`);
+      const t = Date.parse(String(c.value));
+      if (Number.isNaN(t)) throw new ValidationError("datetime filter: value must be an ISO 8601 timestamp");
+      const a = Date.parse(v[c.column]);
+      switch (c.operator) {
+        case ">": return a > t;
+        case "<": return a < t;
+        case ">=": return a >= t;
+        case "<=": return a <= t;
+        default: throw new ValidationError(`unsupported datetime operator "${c.operator}"`);
+      }
+    }
+    case "arrayOptions": {
+      if (c.column !== "labels" && c.column !== "tags") throw new ValidationError(`arrayOptions filter: unknown column "${c.column}"`);
+      const want = list(c.value);
+      const have = new Set(v[c.column]);
+      if (c.operator === "any of") return want.some((w) => have.has(w));
+      if (c.operator === "all of") return want.every((w) => have.has(w));
+      if (c.operator === "none of") return !want.some((w) => have.has(w));
+      throw new ValidationError(`unsupported arrayOptions operator "${c.operator}"`);
+    }
+    case "stringObject": {
+      if (c.column !== "config" || typeof c.key !== "string") throw new ValidationError('stringObject filter needs column "config" and a key');
+      const raw = v.config[c.key];
+      const set = raw !== undefined && raw !== null;
+      const val = !set ? undefined : typeof raw === "string" ? raw : JSON.stringify(raw);
+      if (c.operator === "is set" || (c.value === "" && c.operator !== "is not set" && c.operator !== "=")) return set;
+      if (c.operator === "is not set") return !set;
+      return set && stringOp(val, c.operator, c.value);
+    }
+    default:
+      throw new ValidationError(`unsupported filter type "${c.type}"`);
+  }
+}
+
+/**
+ * Langfuse's `GET /api/public/v3/prompts`: one row per prompt with its latest
+ * and production version. Filters select prompts with at least one matching
+ * version. Cursor pagination over prompts ordered by latest version creation
+ * time, newest first.
+ */
+export async function listPromptsV3(
+  env: Env,
+  q: { name?: string; label?: string; tag?: string; version?: number; fromUpdatedAt?: string; toUpdatedAt?: string; filter?: string; cursor?: string; limit?: number },
+): Promise<{ data: PromptMetaV3[]; meta: { limit: number; cursor?: string } }> {
+  const limit = Math.min(100, Math.max(1, q.limit ?? 10));
+  let conditions: V3Condition[] = [];
+  if (q.filter !== undefined) {
+    let parsed: unknown;
+    try { parsed = JSON.parse(q.filter); } catch { throw new ValidationError("filter must be a JSON array"); }
+    if (!Array.isArray(parsed)) throw new ValidationError("filter must be a JSON array");
+    for (const c of parsed) {
+      if (!c || typeof c !== "object" || typeof c.type !== "string" || typeof c.column !== "string" || typeof c.operator !== "string") {
+        throw new ValidationError("each filter condition needs type, column, operator and value");
+      }
+    }
+    conditions = parsed as V3Condition[];
+  } else {
+    if (q.name) conditions.push({ type: "string", column: "name", operator: "=", value: q.name });
+    if (q.label) conditions.push({ type: "arrayOptions", column: "labels", operator: "any of", value: [q.label] });
+    if (q.tag) conditions.push({ type: "arrayOptions", column: "tags", operator: "any of", value: [q.tag] });
+    if (q.version !== undefined) conditions.push({ type: "number", column: "version", operator: "=", value: q.version });
+    if (q.fromUpdatedAt) conditions.push({ type: "datetime", column: "updatedAt", operator: ">=", value: q.fromUpdatedAt });
+    if (q.toUpdatedAt) conditions.push({ type: "datetime", column: "updatedAt", operator: "<", value: q.toUpdatedAt });
+  }
+  let offset = 0;
+  if (q.cursor) {
+    try { offset = Number(JSON.parse(atob(q.cursor)).o); } catch { offset = NaN; }
+    if (!Number.isInteger(offset) || offset < 0) throw new ValidationError("invalid cursor");
+  }
+
+  const [rows, labelRows, tagRows] = await Promise.all([
+    env.DB.prepare("SELECT id, name, version, type, config, created_at, updated_at FROM prompts").all<Row>(),
+    env.DB.prepare("SELECT name, label, version FROM prompt_labels").all<{ name: string; label: string; version: number }>(),
+    env.DB.prepare("SELECT name, tags FROM prompt_tags").all<{ name: string; tags: string }>(),
+  ]);
+  const labels = new Map<string, string[]>();
+  for (const l of labelRows.results) {
+    const k = `${l.name}\u0000${Number(l.version)}`;
+    labels.set(k, [...(labels.get(k) ?? []), l.label]);
+  }
+  const tags = new Map(tagRows.results.map((t) => [t.name, parseJson<string[]>(t.tags, [])]));
+  const byName = new Map<string, V3Version[]>();
+  for (const r of rows.results) {
+    const name = String(r.name);
+    const version = Number(r.version);
+    const v: V3Version = {
+      id: String(r.id), name, type: String(r.type), version,
+      labels: labels.get(`${name}\u0000${version}`) ?? [], tags: tags.get(name) ?? [],
+      config: parseJson<Record<string, unknown>>(r.config, {}),
+      createdAt: String(r.created_at), updatedAt: String(r.updated_at),
+    };
+    byName.set(name, [...(byName.get(name) ?? []), v]);
+  }
+  const all: PromptMetaV3[] = [];
+  for (const [name, versions] of byName) {
+    const latest = versions.reduce((a, b) => (b.version > a.version ? b : a));
+    latest.labels = [...new Set([...latest.labels, LATEST])];
+    if (conditions.length && !versions.some((v) => conditions.every((c) => matchCondition(v, c)))) continue;
+    const prod = versions.find((v) => v.labels.includes(PRODUCTION));
+    all.push({
+      name, type: latest.type as PromptType, tags: tags.get(name) ?? [],
+      latestVersion: latest.version, latestVersionCreatedAt: latest.createdAt,
+      productionVersion: prod?.version ?? null, productionVersionCreatedAt: prod?.createdAt ?? null,
+    });
+  }
+  all.sort((a, b) => b.latestVersionCreatedAt.localeCompare(a.latestVersionCreatedAt) || a.name.localeCompare(b.name));
+  const data = all.slice(offset, offset + limit);
+  const next = offset + limit < all.length ? btoa(JSON.stringify({ o: offset + limit })) : undefined;
+  return { data, meta: { limit, ...(next ? { cursor: next } : {}) } };
 }

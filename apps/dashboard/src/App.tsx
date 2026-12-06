@@ -16,6 +16,7 @@ import { EvalDatasetsPage, EvalDatasetDetailPage } from "./pages/EvalDatasets";
 import { AnnotationQueuesPage, QueueDetailPage } from "./pages/Annotation";
 import { EvaluatorsPage } from "./pages/Evaluators";
 import { ModelPricesPage } from "./pages/ModelPrices";
+import { PromptAutomationsPage } from "./pages/PromptAutomations";
 import { PromptsPage, PromptDetailPage } from "./pages/Prompts";
 import { PlaygroundPage } from "./pages/Playground";
 
@@ -51,6 +52,7 @@ function Router() {
     case "#evaluators": return <EvaluatorsPage />;
     case "#prompts": return <PromptsPage />;
     case "#model-prices": return <ModelPricesPage />;
+    case "#prompt-automations": return <PromptAutomationsPage />;
     case "#captures": return <CapturesPage />;
     case "#datasets": return <DatasetsPage />;
     case "#replay-runs": return <ReplayRunsPage />;

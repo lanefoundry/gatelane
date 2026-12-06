@@ -162,7 +162,13 @@ stamps it into every `package.json` and into the Python `pyproject.toml`.
   `cost_details`. Custom model prices take optional
   `cacheReadPerMillion` / `cacheWritePerMillion` (migration `0012`); when
   missing, cached tokens are charged as input.
-- D1 migrations `0003`–`0012`. Apply them before deploying this release.
+- Prompt management: protected labels that only `GATELANE_ADMIN_TOKEN` may
+  change; prompt automations that POST Langfuse-shaped, HMAC-signed webhooks
+  or trigger a GitHub `repository_dispatch` when versions are created,
+  updated or deleted (retries, delivery log, dashboard page); Langfuse's
+  `GET /api/public/v3/prompts` list with `filter` and cursor pagination.
+  Secrets are encrypted with `GATELANE_ENCRYPTION_KEY` (migration `0013`).
+- D1 migrations `0003`–`0013`. Apply them before deploying this release.
 - `docs/research/competitive/` — competitive research on Langfuse,
   observability and eval tools, red team, guardrails and AI pentest.
 

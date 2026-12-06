@@ -12,6 +12,12 @@ export interface Env {
   /** Hugging Face-style text classifier (e.g. Prompt Guard) for `hf-classifier` evaluators. */
   GATELANE_CLASSIFIER_URL?: string;
   GATELANE_CLASSIFIER_TOKEN?: string;
+  /** Admin token: may also change protected prompt labels. Accepted wherever the capture token is. */
+  GATELANE_ADMIN_TOKEN?: string;
+  /** 64 hex characters; encrypts stored webhook secrets, GitHub tokens and LLM API keys. */
+  GATELANE_ENCRYPTION_KEY?: string;
+  /** Base delay for webhook retries in ms (default 1000; attempts at 0, 1x, 4x). */
+  GATELANE_WEBHOOK_BACKOFF_MS?: string;
 }
 
 export interface CaptureRecord {

@@ -10,28 +10,64 @@
  *   PATCH  /prompts/:name/versions/:version      { newLabels, removeLabels }
  *   GET    /prompts/:name/versions               every version with labels (gatelane)
  *   GET    /prompts/:name/metrics                per-version usage from linked observations (gatelane)
+ *   GET    /prompt-protected-labels              (gatelane, /v1 only)
+ *   POST   /prompt-protected-labels              { label } — admin token only
+ *   DELETE /prompt-protected-labels/:label       admin token only
+ *
+ * Langfuse v3 list, mounted at `/api/public/v3`:
+ *   GET    /prompts                              latest + production version per prompt, filters, cursor
+ *
+ * Protected labels can only be set, moved, removed or deleted with
+ * GATELANE_ADMIN_TOKEN (403 otherwise). Creates, label changes and deletes
+ * fire prompt automations (`prompt-automations.ts`).
  *
  * Names inside folders ("team/support") must be URL-encoded in the path.
  */
 import { Hono } from "hono";
 import type { Env } from "./types.js";
-import { requireToken } from "./tracing-api.js";
+import { isAdminRequest, requireToken } from "./tracing-api.js";
 import { ValidationError } from "./tracing-store.js";
 import {
-  PromptNotFound, createPrompt, deletePrompt, getPrompt, listPrompts, listVersions, promptMetrics, updatePromptLabels,
-  type CreatePromptInput,
+  LabelProtected, PromptNotFound, assertLabelsChangeable, createPrompt, deletePrompt, getPrompt, labelsOfVersions,
+  listPrompts, listPromptsV3, listProtectedLabels, listVersions, promptMetrics, protectLabel, unprotectLabel, updatePromptLabels,
+  type CreatePromptInput, type PromptRecord,
 } from "./prompts-store.js";
+import { dispatchPromptEvents, runAfterResponse, type PromptAction } from "./prompt-automations.js";
 
 export const promptsApi = new Hono<{ Bindings: Env }>();
 promptsApi.use("/prompts", requireToken);
 promptsApi.use("/prompts/*", requireToken);
+promptsApi.use("/prompt-protected-labels", requireToken);
+promptsApi.use("/prompt-protected-labels/*", requireToken);
 
-promptsApi.onError((err, c) => {
+const onError = (err: Error, c: { json: (b: unknown, s: 400 | 403 | 404 | 409) => Response }) => {
   if (err instanceof PromptNotFound) return c.json({ error: err.message }, 404);
+  if (err instanceof LabelProtected) return c.json({ error: err.message }, 403);
   if (err instanceof ValidationError || err instanceof SyntaxError) return c.json({ error: err.message }, 400);
   if (String(err).includes("UNIQUE")) return c.json({ error: "concurrent update, retry" }, 409);
   throw err;
-});
+};
+promptsApi.onError(onError);
+
+const admin = (c: { env: Env; req: { header: (n: string) => string | undefined } }) => isAdminRequest(c.env, c.req.header("Authorization"));
+
+/** Every version of a prompt with its labels, or an empty list. */
+async function versionsOf(env: Env, name: string): Promise<PromptRecord[]> {
+  try { return await listVersions(env, name); } catch (e) { if (e instanceof PromptNotFound) return []; throw e; }
+}
+
+/** Versions other than `except` whose labels differ between two snapshots get an "updated" event. */
+function labelChanges(before: PromptRecord[], after: PromptRecord[], except?: number) {
+  const key = (r: PromptRecord) => [...r.labels].sort().join("\u0000");
+  const prev = new Map(before.map((r) => [r.version, key(r)]));
+  return after
+    .filter((r) => r.version !== except && prev.has(r.version) && prev.get(r.version) !== key(r))
+    .map((r) => ({ action: "updated" as PromptAction, prompt: r }));
+}
+
+type Ctx = { env: Env; executionCtx: unknown };
+const fire = (c: Ctx, events: { action: PromptAction; prompt: PromptRecord }[]) =>
+  events.length ? runAfterResponse(() => c.executionCtx as { waitUntil?: (p: Promise<unknown>) => void }, dispatchPromptEvents(c.env, events)) : undefined;
 
 const intParam = (v: string | undefined, field: string): number | undefined => {
   if (v === undefined || v === "") return undefined;
@@ -51,6 +87,8 @@ promptsApi.get("/prompts", async (c) => {
 
 promptsApi.post("/prompts", async (c) => {
   const b = await c.req.json<Record<string, unknown>>();
+  if (Array.isArray(b.labels)) await assertLabelsChangeable(c.env, b.labels as string[], admin(c));
+  const before = typeof b.name === "string" ? await versionsOf(c.env, b.name.trim()) : [];
   const record = await createPrompt(c.env, {
     name: b.name as string,
     type: b.type as CreatePromptInput["type"],
@@ -61,13 +99,21 @@ promptsApi.post("/prompts", async (c) => {
     commitMessage: (b.commitMessage as string | null | undefined) ?? null,
     createdBy: (b.createdBy as string | undefined) ?? null,
   });
+  await fire(c, [{ action: "created", prompt: record }, ...labelChanges(before, await versionsOf(c.env, record.name), record.version)]);
   return c.json(record, 200);
 });
 
 promptsApi.patch("/prompts/:name/versions/:version", async (c) => {
   const b = await c.req.json<Record<string, unknown>>();
   const version = intParam(c.req.param("version"), "version")!;
-  return c.json(await updatePromptLabels(c.env, c.req.param("name"), version, b));
+  const name = c.req.param("name");
+  const touched = [b.newLabels, b.removeLabels].flatMap((l) => (Array.isArray(l) ? (l as string[]) : []));
+  await assertLabelsChangeable(c.env, touched, admin(c));
+  const before = await versionsOf(c.env, name);
+  const record = await updatePromptLabels(c.env, name, version, b);
+  const changed = labelChanges(before, await versionsOf(c.env, name), version);
+  await fire(c, [{ action: "updated", prompt: record }, ...changed]);
+  return c.json(record);
 });
 
 promptsApi.get("/prompts/:name/versions", async (c) => c.json({ versions: await listVersions(c.env, c.req.param("name")) }));
@@ -85,6 +131,47 @@ promptsApi.get("/prompts/:name", async (c) => {
 
 promptsApi.delete("/prompts/:name", async (c) => {
   const q = c.req.query();
-  await deletePrompt(c.env, c.req.param("name"), { version: intParam(q.version, "version"), label: optional(q.label) });
+  const name = c.req.param("name");
+  const opts = { version: intParam(q.version, "version"), label: optional(q.label) };
+  await assertLabelsChangeable(c.env, await labelsOfVersions(c.env, name, opts), admin(c));
+  const before = await versionsOf(c.env, name);
+  await deletePrompt(c.env, name, opts);
+  const after = await versionsOf(c.env, name);
+  const left = new Set(after.map((r) => r.version));
+  await fire(c, [
+    ...before.filter((r) => !left.has(r.version)).map((r) => ({ action: "deleted" as PromptAction, prompt: r })),
+    ...labelChanges(before, after),
+  ]);
   return c.body(null, 204);
+});
+
+// --- protected labels (gatelane) --------------------------------------------------
+
+promptsApi.get("/prompt-protected-labels", async (c) => c.json({ labels: await listProtectedLabels(c.env), admin: admin(c) }));
+
+promptsApi.post("/prompt-protected-labels", async (c) => {
+  if (!admin(c)) return c.json({ error: "only the admin token (GATELANE_ADMIN_TOKEN) may change protected labels" }, 403);
+  const b = await c.req.json<Record<string, unknown>>();
+  await protectLabel(c.env, String(b.label ?? ""));
+  return c.json({ labels: await listProtectedLabels(c.env) }, 201);
+});
+
+promptsApi.delete("/prompt-protected-labels/:label", async (c) => {
+  if (!admin(c)) return c.json({ error: "only the admin token (GATELANE_ADMIN_TOKEN) may change protected labels" }, 403);
+  await unprotectLabel(c.env, c.req.param("label"));
+  return c.body(null, 204);
+});
+
+// --- Langfuse v3 list ----------------------------------------------------------------
+
+export const promptsV3Api = new Hono<{ Bindings: Env }>();
+promptsV3Api.use("/prompts", requireToken);
+promptsV3Api.onError(onError);
+promptsV3Api.get("/prompts", async (c) => {
+  const q = c.req.query();
+  return c.json(await listPromptsV3(c.env, {
+    name: optional(q.name), label: optional(q.label), tag: optional(q.tag), version: intParam(q.version, "version"),
+    fromUpdatedAt: optional(q.fromUpdatedAt), toUpdatedAt: optional(q.toUpdatedAt), filter: optional(q.filter),
+    cursor: optional(q.cursor), limit: intParam(q.limit, "limit"),
+  }));
 });

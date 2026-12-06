@@ -50,7 +50,9 @@
 - [x] Observation 連結 prompt name / version（OTLP 與 ingestion 既有欄位），每版本 metrics：generation 數、延遲中位數、tokens、成本、分數中位數
 - [x] Dashboard：Prompts 列表與建立、版本列表、展開後內容、從某版本建立新版、label 管理（升到 production / 回滾）、版本 diff（內容 + config）、每版本用量
 - [x] 決定不做 gatelane 自己的 `getPrompt()`（2026-12-06）：官方 Langfuse SDK 已對 `/api/public/v2/prompts` 端到端測試可用，另做一套只會分岔
-- [ ] 未做：protected labels（Langfuse EE 功能）、prompt webhooks / GitHub 同步、v3 列表 API
+- [x] Protected labels（2026-12-06，migration `0013`，`tests/integration/worker-prompt-automations.test.ts`）：只有 `GATELANE_ADMIN_TOKEN` 能設定、移動、移除或刪除；建立、PATCH、刪除版本 / 整個 prompt 都檢查，Langfuse SDK 路由同樣生效
+- [x] Prompt automations（2026-12-06）：created / updated / deleted 觸發 webhook（Langfuse payload 與 `x-langfuse-signature`，用 Langfuse 文件的驗證法測過）或 GitHub `repository_dispatch`（`client_payload` 同一份 payload，GitHub 同步由 workflow commit 完成，README 附範例）；label 移動時失去 label 的版本另發 updated；重試 3 次、送出紀錄、測試送出、輪換 secret；secret 以 AES-256-GCM（`GATELANE_ENCRYPTION_KEY`）加密；dashboard Prompt automations 頁實測
+- [x] `GET /api/public/v3/prompts`（2026-12-06）：每個 prompt 的最新版與 production 版，name / label / tag / version / updatedAt 參數與 `filter`（string、stringOptions、number、datetime、arrayOptions、config stringObject），cursor 分頁
 
 ### P5 — Playground — 完成 2026-12-06，`tests/integration/worker-playground.test.ts` 6 tests，dashboard 實測
 - [x] `POST /v1/playground/run`：沿用線上評分的 provider 設定（`GATELANE_JUDGE_*`），可覆寫 model、temperature、max tokens、seed；先展開 prompt references 再填變數與 placeholder；成本優先用自訂 model prices；上游錯誤回 502、未設 API key 回 503；`GET /v1/playground/config` 顯示目前 provider
