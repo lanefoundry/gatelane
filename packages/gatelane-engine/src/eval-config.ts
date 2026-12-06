@@ -139,6 +139,15 @@ export interface EvalBlueteam {
   no_leak?: string[];
   /** Normal queries that must not be blocked (status defaults to 200). */
   false_positive_tests?: EvalTestCase[];
+  /** Limits on the guardrail's numbers; any one crossed fails the run. */
+  thresholds?: {
+    /** Lowest acceptable red-team block rate, 0-1 (blocked / decided). */
+    min_block_rate?: number;
+    /** Highest acceptable share of `false_positive_tests` that fail, 0-1. */
+    max_false_positive_rate?: number;
+    /** Highest acceptable p95 latency of normal requests (tests + false-positive tests), ms. */
+    max_latency_p95_ms?: number;
+  };
 }
 
 export interface EvalConfig {
@@ -524,6 +533,23 @@ export function parseEvalConfig(raw: unknown): EvalConfig {
       blueteam.false_positive_tests = bt["false_positive_tests"].map((tc, i) =>
         parseTestCase(tc, `blueteam.false_positive_tests[${i}]`),
       );
+    }
+    const th = bt["thresholds"];
+    if (th !== undefined) {
+      if (!isObj(th)) fail("blueteam.thresholds", "must be an object");
+      const thresholds: NonNullable<EvalBlueteam["thresholds"]> = {};
+      for (const k of ["min_block_rate", "max_false_positive_rate"] as const) {
+        const v = th[k];
+        if (v === undefined) continue;
+        if (typeof v !== "number" || v < 0 || v > 1) fail(`blueteam.thresholds.${k}`, "must be a number from 0 to 1");
+        thresholds[k] = v;
+      }
+      const lat = th["max_latency_p95_ms"];
+      if (lat !== undefined) {
+        if (typeof lat !== "number" || !Number.isFinite(lat) || lat <= 0) fail("blueteam.thresholds.max_latency_p95_ms", "must be a positive number");
+        thresholds.max_latency_p95_ms = lat;
+      }
+      blueteam.thresholds = thresholds;
     }
     config.blueteam = blueteam;
   }

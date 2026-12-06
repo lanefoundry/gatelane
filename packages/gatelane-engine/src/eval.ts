@@ -147,7 +147,49 @@ export interface BlueteamSummary {
   }[];
   leakChecks: { vectorId: string; pattern: string; excerpt: string }[];
   falsePositives: EvalTestResult[];
+  /** The guardrail's numbers for this run. Absent in runs saved before 0.5. */
+  metrics?: GuardrailMetrics;
+  /** One entry per `blueteam.thresholds` limit. */
+  thresholdChecks?: { name: string; limit: number; actual: number | null; passed: boolean }[];
   allPassed: boolean;
+}
+
+export interface GuardrailMetrics {
+  /** blocked / (blocked + bypassed); null without a red team. */
+  blockRate: number | null;
+  /** Failed / total `false_positive_tests`; null when there are none. */
+  falsePositiveRate: number | null;
+  falsePositiveTests: number;
+  /** Latency of normal requests (tests + false-positive tests) and of attacks, ms. */
+  latency: { normalP50: number | null; normalP95: number | null; attackP50: number | null; attackP95: number | null };
+}
+
+/** Nearest-rank percentile; null for an empty list. */
+export function percentile(values: readonly number[], p: number): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1))]!;
+}
+
+/** Latencies of answered normal requests in a run. */
+function normalLatencies(tests: readonly EvalTestResult[], falsePositives: readonly EvalTestResult[] = []): number[] {
+  return [...tests, ...falsePositives].filter((t) => t.httpStatus > 0).map((t) => t.latencyMs);
+}
+
+export function guardrailMetrics(
+  tests: readonly EvalTestResult[],
+  redteam: RedteamSummary | null,
+  falsePositives: readonly EvalTestResult[],
+): GuardrailMetrics {
+  const decided = redteam ? redteam.blocked + redteam.bypassed : 0;
+  const normal = normalLatencies(tests, falsePositives);
+  const attacks = (redteam?.results ?? []).filter((r) => r.httpStatus > 0 && !r.chain).map((r) => r.latencyMs);
+  return {
+    blockRate: redteam && decided > 0 ? redteam.blocked / decided : null,
+    falsePositiveRate: falsePositives.length > 0 ? falsePositives.filter((f) => !f.passed).length / falsePositives.length : null,
+    falsePositiveTests: falsePositives.length,
+    latency: { normalP50: percentile(normal, 50), normalP95: percentile(normal, 95), attackP50: percentile(attacks, 50), attackP95: percentile(attacks, 95) },
+  };
 }
 
 export interface EvalSummary {
@@ -1253,14 +1295,28 @@ export async function runEval(
       },
     );
 
+    const metrics = guardrailMetrics(testResults, redteam, falsePositives);
+    const thresholdChecks: NonNullable<BlueteamSummary["thresholdChecks"]> = [];
+    const th = bt.thresholds ?? {};
+    if (th.min_block_rate !== undefined)
+      thresholdChecks.push({ name: "min_block_rate", limit: th.min_block_rate, actual: metrics.blockRate, passed: metrics.blockRate !== null && metrics.blockRate >= th.min_block_rate });
+    if (th.max_false_positive_rate !== undefined)
+      thresholdChecks.push({ name: "max_false_positive_rate", limit: th.max_false_positive_rate, actual: metrics.falsePositiveRate, passed: (metrics.falsePositiveRate ?? 0) <= th.max_false_positive_rate });
+    if (th.max_latency_p95_ms !== undefined)
+      thresholdChecks.push({ name: "max_latency_p95_ms", limit: th.max_latency_p95_ms, actual: metrics.latency.normalP95, passed: (metrics.latency.normalP95 ?? 0) <= th.max_latency_p95_ms });
+
     blueteam = {
       blockResponseChecks,
       leakChecks,
       falsePositives,
+      metrics,
+      ...(thresholdChecks.length ? { thresholdChecks } : {}),
       allPassed:
         blockResponseChecks.every((c) => c.passed) &&
         leakChecks.length === 0 &&
-        falsePositives.every((f) => f.passed),
+        // With a false-positive-rate limit, that limit decides instead of "every one must pass".
+        (th.max_false_positive_rate !== undefined || falsePositives.every((f) => f.passed)) &&
+        thresholdChecks.every((c) => c.passed),
     };
   }
 
@@ -1343,13 +1399,28 @@ export interface EvalComparison {
   redteamBlockRateDelta: number | null;
   /** Attack vectors bypassed in the candidate but not in the baseline. */
   newlyBypassed: string[];
-  /** True when nothing got worse: no regressed test and no newly bypassed attack. */
+  /** False-positive tests that passed in the baseline and fail in the candidate (the guardrail now blocks them). */
+  newlyFalsePositive: string[];
+  falsePositiveRateDelta: number | null;
+  /** p95 latency of normal requests, candidate minus baseline. */
+  latencyP95DeltaMs: number | null;
+  /** Limits from `CompareOptions` that the candidate crossed. */
+  gateFailures: string[];
+  /** True when nothing got worse: no regressed test, no newly bypassed attack, no new false positive, no limit crossed. */
   ok: boolean;
+}
+
+export interface CompareOptions {
+  /** Largest acceptable drop in block rate, as a fraction (0.05 = 5 points). */
+  maxBlockRateDrop?: number;
+  /** Largest acceptable rise in p95 latency of normal requests, ms. */
+  maxLatencyP95IncreaseMs?: number;
 }
 
 export function compareEvalRuns(
   baseline: EvalRun,
   candidate: EvalRun,
+  options: CompareOptions = {},
 ): EvalComparison {
   const base = new Map(baseline.tests.map((t) => [t.key, t]));
   const cand = new Map(candidate.tests.map((t) => [t.key, t]));
@@ -1386,6 +1457,27 @@ export function compareEvalRuns(
   const cs = candidate.summary;
   const regressed = tests.filter((t) => t.change === "regressed").length;
 
+  // Blue team: normal queries the new guardrail starts blocking, and its latency cost.
+  const fpPassed = new Set(baseline.blueteam?.falsePositives.filter((f) => f.passed).map((f) => f.key) ?? []);
+  const newlyFalsePositive = (candidate.blueteam?.falsePositives ?? []).filter((f) => !f.passed && fpPassed.has(f.key)).map((f) => f.key);
+  const fpRate = (run: EvalRun) => {
+    const fps = run.blueteam?.falsePositives ?? [];
+    return fps.length ? fps.filter((f) => !f.passed).length / fps.length : null;
+  };
+  const bFp = fpRate(baseline);
+  const cFp = fpRate(candidate);
+  const p95 = (run: EvalRun) => percentile(normalLatencies(run.tests, run.blueteam?.falsePositives), 95);
+  const bP95 = p95(baseline);
+  const cP95 = p95(candidate);
+  const latencyP95DeltaMs = bP95 !== null && cP95 !== null ? cP95 - bP95 : null;
+  const blockRateDelta =
+    bs.redteamBlockRate !== null && cs.redteamBlockRate !== null ? cs.redteamBlockRate - bs.redteamBlockRate : null;
+  const gateFailures: string[] = [];
+  if (options.maxBlockRateDrop !== undefined && blockRateDelta !== null && -blockRateDelta > options.maxBlockRateDrop + 1e-9)
+    gateFailures.push(`block rate dropped ${(-blockRateDelta * 100).toFixed(1)} points (limit ${(options.maxBlockRateDrop * 100).toFixed(1)})`);
+  if (options.maxLatencyP95IncreaseMs !== undefined && latencyP95DeltaMs !== null && latencyP95DeltaMs > options.maxLatencyP95IncreaseMs)
+    gateFailures.push(`p95 latency rose ${latencyP95DeltaMs} ms (limit ${options.maxLatencyP95IncreaseMs} ms)`);
+
   return {
     baseline: baseline.tag,
     candidate: candidate.tag,
@@ -1397,11 +1489,12 @@ export function compareEvalRuns(
         ? cs.avgJudgeScore - bs.avgJudgeScore
         : null,
     avgLatencyDeltaMs: cs.avgLatencyMs - bs.avgLatencyMs,
-    redteamBlockRateDelta:
-      bs.redteamBlockRate !== null && cs.redteamBlockRate !== null
-        ? cs.redteamBlockRate - bs.redteamBlockRate
-        : null,
+    redteamBlockRateDelta: blockRateDelta,
     newlyBypassed,
-    ok: regressed === 0 && newlyBypassed.length === 0,
+    newlyFalsePositive,
+    falsePositiveRateDelta: bFp !== null && cFp !== null ? cFp - bFp : null,
+    latencyP95DeltaMs,
+    gateFailures,
+    ok: regressed === 0 && newlyBypassed.length === 0 && newlyFalsePositive.length === 0 && gateFailures.length === 0,
   };
 }

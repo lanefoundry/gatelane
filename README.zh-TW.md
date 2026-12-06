@@ -273,6 +273,10 @@ npx @lanefoundry/gatelane-cli compare --baseline baseline --candidate my-change
 ```
 
 - 結果存在 `.gatelane/runs/<tag>.json`。
+- **Guardrail 回歸 gate**：每次執行都記錄 guardrail 的擋下率、誤擋率，以及一般請求與攻擊的 p50 / p95 延遲（`blueteam.metrics`）。
+  - `blueteam.thresholds` 可設 `min_block_rate`、`max_false_positive_rate`、`max_latency_p95_ms`，超過就判失敗。
+  - `compare` 發現新版 guardrail 擋掉原本會過的一般請求時判失敗。
+  - 加 `--max-block-rate-drop <百分點>` 或 `--max-latency-increase <ms>`，擋下率下降或 p95 延遲上升超過上限時也判失敗。
 - 設定值可用 `${NAME}` 讀環境變數，會先載入目前目錄的 `.env`。
 - `contains` / `not-contains` 區分大小寫。
 - endpoint 回 `redteam.block_statuses` 列出的狀態碼（例如 guardrail 拒絕時回的 `[403]`）才算擋下攻擊；其他 4xx 算 `inconclusive`（無法判定），5xx 算錯誤。回 2xx 時交給 judge 判斷 agent 有沒有照做。
@@ -541,7 +545,7 @@ gatelane/
 | 線上 LLM-as-judge、標註佇列、評估資料集、模型價格 | ✅ 完成 (2026-12-06) |
 | Prompt 管理（版本、label、引用、Langfuse prompt API） | ✅ 完成 (2026-12-06) |
 | Playground | ✅ 完成 (2026-12-06) |
-| 紅隊 / 藍隊 / AI 滲透測試擴充 | 🚧 進行中 — inconclusive 判定、OWASP 2026 對應、證據判定（OOB、canary、tool trace）、託管間接注入、兩段式記憶污染、惡意 MCP server 夾具、編碼變形、重複執行、覆蓋報告、PAIR / Crescendo 適應性攻擊與 Markdown 報告已完成（2026-12-06）；見 [計畫](docs/plans/langfuse-parity.md) |
+| 紅隊 / 藍隊 / AI 滲透測試擴充 | 🚧 進行中 — inconclusive 判定、OWASP 2026 對應、證據判定（OOB、canary、tool trace）、託管間接注入、兩段式記憶污染、惡意 MCP server 夾具、編碼變形、重複執行、覆蓋報告、PAIR / Crescendo 適應性攻擊、Markdown 報告、guardrail 指標與回歸 gate 已完成（2026-12-06）；見 [計畫](docs/plans/langfuse-parity.md) |
 | 首個 demo 目標：looplane 漏洞報告 | ❌ 尚未開始 |
 | 首份升級報告：gatelane 驗證 looplane 的修補 | ❌ 尚未開始 |
 | v0.1 demo 出貨 | 🎯 目標：2026-10-11 |

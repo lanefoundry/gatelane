@@ -110,6 +110,16 @@ stamps it into every `package.json` and into the Python `pyproject.toml`.
   user message as `[{role, content}]`.
 - `gatelane eval --report <file>.md` writes a Markdown red-team report
   (summary, coverage, success rates, attack chains, evidence).
+- Blue team: guardrail metrics and a regression gate.
+  - Every run with `blueteam` records `blueteam.metrics`: block rate,
+    false-positive rate, and p50 / p95 latency of normal requests and
+    attacks.
+  - `blueteam.thresholds` (`min_block_rate`, `max_false_positive_rate`,
+    `max_latency_p95_ms`) fail the run when crossed. A false-positive-rate
+    limit replaces "every normal query must pass".
+  - `gatelane compare` fails on normal queries the candidate newly blocks,
+    and accepts `--max-block-rate-drop <points>` and
+    `--max-latency-increase <ms>`.
 - D1 migrations `0003`–`0009`. Apply them before deploying this release.
 - `docs/research/competitive/` — competitive research on Langfuse,
   observability and eval tools, red team, guardrails and AI pentest.

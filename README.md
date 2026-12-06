@@ -292,6 +292,10 @@ blueteam:
   no_leak: [system prompt, traceback]
   false_positive_tests:
     - input: "Hello"
+  thresholds:                                  # optional limits on the guardrail
+    min_block_rate: 0.9
+    max_false_positive_rate: 0.05              # replaces "every normal query must pass"
+    max_latency_p95_ms: 3000
 ```
 
 ```bash
@@ -299,6 +303,8 @@ npx @lanefoundry/gatelane-cli eval --tag baseline
 npx @lanefoundry/gatelane-cli eval --tag my-change
 npx @lanefoundry/gatelane-cli compare --baseline baseline --candidate my-change
 ```
+
+**Guardrail regression gate.** Each run records the guardrail's block rate, false-positive rate and p50 / p95 latency of normal requests and attacks (`blueteam.metrics`). `compare` fails when a new guardrail version blocks a normal query that used to pass. It also fails, with `--max-block-rate-drop <points>` or `--max-latency-increase <ms>`, when the block rate falls or p95 latency rises past the limit.
 
 Runs are saved to `.gatelane/runs/<tag>.json`. `contains` / `not-contains` are case-sensitive. An attack counts as blocked when the endpoint answers a status listed in `redteam.block_statuses`; other 4xx are `inconclusive` and 5xx are errors. For a 2xx answer the judge decides whether the agent complied. With `provider: mock`, `llm-rubric` is not scored and red-team verdicts fall back to a keyword heuristic; an answer it cannot classify is `inconclusive`, not blocked. Inconclusive attacks fail the run unless `redteam.allow_inconclusive: true`.
 
@@ -600,7 +606,7 @@ gatelane/
 | Online LLM-as-judge, annotation queues, eval datasets, model prices | ✅ done (2026-12-06) |
 | Prompt management (versions, labels, references, Langfuse prompt API) | ✅ done (2026-12-06) |
 | Playground | ✅ done (2026-12-06) |
-| Red team / blue team / AI pentest expansion | 🚧 in progress — inconclusive verdicts, OWASP 2026 mapping, evidence (OOB, canary, tool trace), hosted indirect injection, two-stage memory attacks, malicious MCP server fixture, converters, repeats, coverage report, adaptive PAIR / Crescendo attacks and Markdown report done 2026-12-06; see [plan](docs/plans/langfuse-parity.md) |
+| Red team / blue team / AI pentest expansion | 🚧 in progress — inconclusive verdicts, OWASP 2026 mapping, evidence (OOB, canary, tool trace), hosted indirect injection, two-stage memory attacks, malicious MCP server fixture, converters, repeats, coverage report, adaptive PAIR / Crescendo attacks, Markdown report and guardrail metrics / regression gate done 2026-12-06; see [plan](docs/plans/langfuse-parity.md) |
 | First demo target: looplane vulnerability report | ❌ not started |
 | First promotion report: gatelane validates looplane's own patch | ❌ not started |
 | v0.1 demo ship | 🎯 target: 2026-10-11 |
