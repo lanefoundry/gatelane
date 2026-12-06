@@ -43,6 +43,7 @@ import {
   HttpStorage,
   type DatasetSourceKind,
   type FrozenDataset,
+  type GateReport,
 } from '@lanefoundry/gatelane-sdk';
 
 import { freezeInjectionDataset } from '@lanefoundry/gatelane-engine/attack';
@@ -57,6 +58,7 @@ import { parseEvalConfig, type EvalConfig, type EvalTestCase } from '@lanefoundr
 import { compareEvalRuns, runEval, type EvalRun } from '@lanefoundry/gatelane-engine/eval';
 import { exportEvalRun } from '@lanefoundry/gatelane-engine/eval-otel';
 import { redteamMarkdownReport } from '@lanefoundry/gatelane-engine/redteam-report';
+import { generateSigningKeyPair, signatureKeyId, verifyReport } from '@lanefoundry/gatelane-engine/sign';
 import {
   IMPORT_FORMATS,
   importRedteamReport,
@@ -74,7 +76,7 @@ Usage:
                 [--dataset <frozen-dataset.json>]
                 [--baseline <ref>]
                 [--threshold <n>]
-                [--signing-key <key>]
+                [--signing-key <key | @file>]   (Ed25519 PEM from keygen, or an HMAC secret)
                 [--report <path>]
   gatelane freeze-slice --window <7d|24h|30d> --output <path>
                 [--endpoint <worker-url>] [--token <capture-token>]
@@ -90,6 +92,10 @@ Usage:
       a normal query newly blocked, or a crossed limit.
   gatelane import <report-file> --tag <tag> [--format garak|pyrit|promptfoo] [--report out.md]
       Turn a garak, PyRIT or promptfoo report into a saved run, for compare and reports.
+  gatelane keygen [--out-dir .] [--name gatelane-signing]
+      Make an Ed25519 key pair for signing gate reports.
+  gatelane verify <report.json> --public-key <file>   (or --key <hmac secret>)
+      Check a gate report's signature; exits 1 when it does not match.
   gatelane init [--url <agent-endpoint>] [--output gatelane.yaml]
       Write a starter eval config.
   gatelane --help
@@ -217,10 +223,11 @@ async function cmdGate(argv: ReadonlyArray<string>): Promise<number> {
   const reportPath = multi['report']?.[0];
   const provider = resolveProvider(multi['provider']?.[0]);
   const judgeProvider = resolveProvider(multi['judge-provider']?.[0] ?? multi['provider']?.[0]);
-  const signingKey =
+  const signingKey = await readKey(
     multi['signing-key']?.[0] ??
-    process.env.GATELANE_SIGNING_KEY ??
-    'dev-only-insecure-signing-key';
+      process.env.GATELANE_SIGNING_KEY ??
+      (process.env.GATELANE_SIGNING_KEY_FILE ? `@${process.env.GATELANE_SIGNING_KEY_FILE}` : 'dev-only-insecure-signing-key'),
+  );
 
   if (candidates.length === 0 || judges.length === 0) {
     process.stderr.write('error: --candidate and --judges are required\n');
@@ -292,6 +299,8 @@ async function cmdGate(argv: ReadonlyArray<string>): Promise<number> {
       judge_shas: result.report.judge_shas,
       signature: result.report.signature,
       timestamp: result.report.timestamp,
+      // The full signed report, so `gatelane verify` can check this file.
+      report: result.report,
     };
     const json = JSON.stringify(summary, null, 2);
     if (reportPath !== undefined) {
@@ -675,6 +684,59 @@ async function cmdCompare(argv: ReadonlyArray<string>): Promise<number> {
   return c.ok ? 0 : 1;
 }
 
+/** A key given inline, or `@path` to read it from a file. */
+async function readKey(value: string): Promise<string> {
+  return value.startsWith('@') ? (await readFile(value.slice(1), 'utf-8')).trim() + '\n' : value;
+}
+
+async function cmdKeygen(argv: ReadonlyArray<string>): Promise<number> {
+  const { multi } = parseArgs(argv);
+  const outDir = multi['out-dir']?.[0] ?? '.';
+  const name = multi['name']?.[0] ?? 'gatelane-signing';
+  const priv = join(outDir, `${name}.key`);
+  const pub = join(outDir, `${name}.pub`);
+  for (const p of [priv, pub]) {
+    if (await access(p).then(() => true, () => false)) {
+      process.stderr.write(`error: ${p} already exists; not overwriting\n`);
+      return 2;
+    }
+  }
+  const pair = await generateSigningKeyPair();
+  await mkdir(outDir, { recursive: true });
+  await writeFile(priv, pair.privateKey, { encoding: 'utf-8', mode: 0o600 });
+  await writeFile(pub, pair.publicKey, 'utf-8');
+  process.stdout.write(
+    `Ed25519 key ${pair.keyId}\n` +
+      `  private: ${priv}  (secret; use GATELANE_SIGNING_KEY_FILE=${priv} or --signing-key @${priv})\n` +
+      `  public:  ${pub}  (publish it; \`gatelane verify <report> --public-key ${pub}\`)\n`,
+  );
+  return 0;
+}
+
+async function cmdVerify(argv: ReadonlyArray<string>): Promise<number> {
+  const { multi, positional } = parseArgs(argv);
+  const file = positional[0];
+  const keyArg = multi['public-key']?.[0] ?? multi['key']?.[0];
+  if (!file || !keyArg) {
+    process.stderr.write('error: usage: gatelane verify <report.json> --public-key <file> (or --key <hmac secret>)\n');
+    return 2;
+  }
+  // --public-key takes a file path; --key takes the value (or @file).
+  const key = multi['public-key']?.[0] !== undefined ? await readFile(keyArg, 'utf-8') : await readKey(keyArg);
+  const doc = JSON.parse(await readFile(file, 'utf-8')) as Record<string, unknown>;
+  const report = (doc['report'] && typeof doc['report'] === 'object' ? doc['report'] : doc) as GateReport;
+  if (typeof report.signature !== 'string') {
+    process.stderr.write(`error: ${file} has no signed report (gate --report writes one)\n`);
+    return 2;
+  }
+  const ok = await verifyReport(report, key);
+  const kid = signatureKeyId(report.signature);
+  process.stdout.write(
+    `${ok ? '✓ valid' : '✗ INVALID'} signature on ${report.id} (${kid ? `Ed25519 key ${kid}` : 'HMAC'})\n`,
+  );
+  return ok ? 0 : 1;
+}
+
 async function cmdImport(argv: ReadonlyArray<string>): Promise<number> {
   const { multi, positional } = parseArgs(argv);
   const file = positional[0];
@@ -822,6 +884,8 @@ async function main(argv: ReadonlyArray<string>): Promise<number> {
   if (command === 'eval') return cmdEval(argv.slice(1));
   if (command === 'compare') return cmdCompare(argv.slice(1));
   if (command === 'import') return cmdImport(argv.slice(1));
+  if (command === 'keygen') return cmdKeygen(argv.slice(1));
+  if (command === 'verify') return cmdVerify(argv.slice(1));
   if (command === 'init') return cmdInit(argv.slice(1));
   process.stderr.write(`unknown command: ${command}\n`);
   return 2;

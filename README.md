@@ -42,13 +42,14 @@ The reason is the step after the eval. Each part of it exists somewhere, but not
 A "promotion gate" is a term borrowed from release engineering. In CI/CD, "promote" means moving a build from one stage to the next (`dev → staging → canary → production`). A "promotion gate" is the check that must pass before a version is allowed to advance. In the AI agent era, the version being promoted can be a new model, a new prompt, a new agent routing configuration, or a new tool schema — and the gate needs to verify the new version performs at least as well as the current one on a frozen slice of production traffic, AND does not regress on known attack payloads.
 
 > [!NOTE]
-> Where gatelane stands today: the promotion report is signed with HMAC-SHA256, so a verifier needs the same secret (not yet a public-key or in-toto signature). The canary's `traffic_percent` is a state-machine value — nothing in this repo routes traffic by it yet; wire it to your gateway or feature-flag tool. Auto-rollback uses a single `metric_drop` threshold, with no sequential test or minimum sample size.
+> Where gatelane stands today: with a key from `gatelane keygen` the promotion report carries an Ed25519 signature that anyone can check with the public key (`gatelane verify`, or `openssl pkeyutl -verify` over the canonical JSON); an HMAC secret still works but needs the same secret to verify. It is not an in-toto attestation. The canary's `traffic_percent` is a state-machine value — nothing in this repo routes traffic by it yet; wire it to your gateway or feature-flag tool. Auto-rollback uses a single `metric_drop` threshold, with no sequential test or minimum sample size.
 
 ## CLI commands
 
 | Command | What it does |
 |---|---|
 | `gatelane gate` | Promotion gate — replay candidates against a dataset, judge, compare to baseline, sign a report |
+| `gatelane keygen` / `gatelane verify` | Make an Ed25519 signing key pair; check a gate report's signature with only the public key |
 | `gatelane freeze-slice` | Freeze a window of captured production traffic (`7d`, `24h`, `30d`) into a dataset file |
 | `gatelane eval` | Black-box test a deployed agent endpoint from a YAML config: test cases, red team, blue team. `--otel-endpoint` sends each test and attack as a trace to the gatelane Worker, Langfuse or any OTLP backend |
 | `gatelane compare` | Diff two `eval` runs; exits non-zero on a regressed test, a newly bypassed attack or a newly blocked normal query |

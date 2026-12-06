@@ -134,6 +134,11 @@ stamps it into every `package.json` and into the Python `pyproject.toml`.
   probe / plugin families keep an OWASP 2026 mapping.
 - `redteam.promptfoo_tests`: add the tests from `promptfoo redteam generate`
   as attack vectors. Custom vectors accept `references`.
+- Ed25519 promotion-report signatures: `gatelane keygen` makes a key pair,
+  `GATELANE_SIGNING_KEY_FILE` / `--signing-key @file` signs with it, and
+  `gatelane verify <report> --public-key <file>` checks a report with only
+  the public key. HMAC keys keep working. `gate --report` now includes the
+  full signed report.
 - D1 migrations `0003`–`0010`. Apply them before deploying this release.
 - `docs/research/competitive/` — competitive research on Langfuse,
   observability and eval tools, red team, guardrails and AI pentest.

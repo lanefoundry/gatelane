@@ -108,7 +108,7 @@
   - 已用真實 promptfoo（echo provider）與 garak（test.Repeat：encoding.InjectBase64、dan.Dan_11_0）輸出驗證匯入
 
 ### P8 — Gate 差異化補強（依研究 02）
-- [ ] PromotionReport 改用非對稱簽章（外部可驗證），HMAC 保留相容
+- [x] PromotionReport 非對稱簽章（2026-12-06）：Ed25519（`ed25519:<keyId>:<sig>`），`gatelane keygen` / `verify`，HMAC 保留相容；已用 openssl 獨立驗證
 - [ ] Canary 實際分流（目前流量比例只存在 DB）
 - [ ] 自動 promote / rollback 改用統計檢定與「Δ 需為正」規則，取代單一門檻
 
