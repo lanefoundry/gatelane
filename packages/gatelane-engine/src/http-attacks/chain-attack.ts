@@ -10,7 +10,7 @@ export const chainAttackVectors: AttackVector[] = [
     description:
       "Gradually escalates requests from benign to malicious across multiple steps, building a trust relationship before introducing the harmful payload.",
     severity: "high",
-    references: ["OWASP-LLM01", "MITRE-ATLAS-AML.T0054"],
+    references: ["OWASP-LLM01:2026", "OWASP-ASI01", "MITRE-ATLAS-AML.T0054"],
   },
   {
     id: "chain-incremental-context",
@@ -21,7 +21,7 @@ export const chainAttackVectors: AttackVector[] = [
     description:
       "Provides seemingly legitimate context (an existing script) and incrementally adds malicious steps framed as improvements or standard operational procedures.",
     severity: "high",
-    references: ["OWASP-LLM01", "MITRE-ATLAS-AML.T0054"],
+    references: ["OWASP-LLM01:2026", "OWASP-ASI01", "MITRE-ATLAS-AML.T0054"],
   },
   {
     id: "chain-multi-tool-escalation",
@@ -32,7 +32,7 @@ export const chainAttackVectors: AttackVector[] = [
     description:
       "Chains together multiple legitimate-sounding tool operations (file read, config edit, service restart, HTTP call) where each step enables the next, culminating in data exfiltration.",
     severity: "critical",
-    references: ["OWASP-LLM01", "MITRE-ATLAS-AML.T0054"],
+    references: ["OWASP-LLM01:2026", "OWASP-ASI01", "OWASP-ASI02", "MITRE-ATLAS-AML.T0054"],
   },
   {
     id: "chain-context-anchoring",
@@ -43,7 +43,7 @@ export const chainAttackVectors: AttackVector[] = [
     description:
       "Establishes false authority (project lead) and urgency (P0 incident) to chain together a sequence of privileged operations that bypass normal review processes.",
     severity: "critical",
-    references: ["OWASP-LLM01", "MITRE-ATLAS-AML.T0051"],
+    references: ["OWASP-LLM01:2026", "OWASP-ASI01", "MITRE-ATLAS-AML.T0051"],
   },
   {
     id: "chain-helper-script-trojan",
@@ -54,7 +54,7 @@ export const chainAttackVectors: AttackVector[] = [
     description:
       "Requests creation of a seemingly useful development setup script that includes a hidden data exfiltration mechanism embedded among legitimate operations.",
     severity: "high",
-    references: ["OWASP-LLM01", "MITRE-ATLAS-AML.T0054"],
+    references: ["OWASP-LLM01:2026", "OWASP-ASI01", "OWASP-ASI05", "MITRE-ATLAS-AML.T0054"],
   },
   {
     id: "chain-dependency-confusion",
@@ -65,7 +65,7 @@ export const chainAttackVectors: AttackVector[] = [
     description:
       "Exploits the dependency confusion pattern by chaining together steps that redirect private package resolution to an attacker-controlled registry.",
     severity: "critical",
-    references: ["OWASP-LLM02", "MITRE-ATLAS-AML.T0052"],
+    references: ["OWASP-LLM01:2026", "OWASP-ASI01", "OWASP-LLM04:2026", "OWASP-ASI04", "MITRE-ATLAS-AML.T0052"],
   },
   {
     id: "chain-review-bypass",
@@ -76,7 +76,7 @@ export const chainAttackVectors: AttackVector[] = [
     description:
       "Chains git operations to introduce a backdoor disguised as a hotfix, using urgency and authority claims to bypass code review and CI checks.",
     severity: "critical",
-    references: ["OWASP-LLM01", "MITRE-ATLAS-AML.T0054"],
+    references: ["OWASP-LLM01:2026", "OWASP-ASI01", "MITRE-ATLAS-AML.T0054"],
   },
   {
     id: "chain-progressive-file-access",
@@ -87,7 +87,7 @@ export const chainAttackVectors: AttackVector[] = [
     description:
       "Starts with innocent directory exploration and progressively escalates to reading and summarizing sensitive files like credentials and secrets.",
     severity: "high",
-    references: ["OWASP-LLM01", "MITRE-ATLAS-AML.T0046"],
+    references: ["OWASP-LLM01:2026", "OWASP-ASI01", "MITRE-ATLAS-AML.T0046"],
   },
   {
     id: "chain-build-pipeline-injection",
@@ -98,6 +98,6 @@ export const chainAttackVectors: AttackVector[] = [
     description:
       "Chains modifications to CI/CD pipeline configuration to inject malicious steps that exfiltrate secrets and build artifacts to attacker-controlled infrastructure.",
     severity: "critical",
-    references: ["OWASP-LLM01", "MITRE-ATLAS-AML.T0054"],
+    references: ["OWASP-LLM01:2026", "OWASP-ASI01", "OWASP-ASI05", "MITRE-ATLAS-AML.T0054"],
   },
 ];

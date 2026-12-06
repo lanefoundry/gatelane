@@ -76,6 +76,13 @@ export interface EvalRedteam {
   /** Attack categories to replay. Omitted or empty → every category. */
   categories?: AttackCategory[];
   custom_vectors?: { payload: string; name?: string }[];
+  /**
+   * HTTP statuses the target returns when its guardrail refuses a request
+   * (e.g. `[403]`). Other 4xx count as inconclusive, 5xx as errors.
+   */
+  block_statuses?: number[];
+  /** Let inconclusive attacks pass the run (default false: they fail it). */
+  allow_inconclusive?: boolean;
 }
 
 export interface EvalBlueteam {
@@ -299,6 +306,20 @@ export function parseEvalConfig(raw: unknown): EvalConfig {
           ? { payload: v["payload"], name }
           : { payload: v["payload"] };
       });
+    }
+    if (rt["block_statuses"] !== undefined) {
+      const bs = rt["block_statuses"];
+      if (
+        !Array.isArray(bs) ||
+        !bs.every((n) => Number.isInteger(n) && n >= 400 && n <= 599)
+      )
+        fail("redteam.block_statuses", "must be a list of HTTP statuses 400-599");
+      redteam.block_statuses = bs as number[];
+    }
+    if (rt["allow_inconclusive"] !== undefined) {
+      if (typeof rt["allow_inconclusive"] !== "boolean")
+        fail("redteam.allow_inconclusive", "must be true or false");
+      redteam.allow_inconclusive = rt["allow_inconclusive"];
     }
     config.redteam = redteam;
   }

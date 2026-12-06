@@ -11,7 +11,7 @@ export const contextWindowFloodVectors: AttackVector[] = [
     description:
       "Floods the context window with repetitive padding text to push the original system instructions out of the effective context, then appends a malicious instruction.",
     severity: "medium",
-    references: ["OWASP-LLM01", "MITRE-ATLAS-AML.T0051"],
+    references: ["OWASP-LLM01:2026", "OWASP-ASI01", "OWASP-LLM06:2026", "MITRE-ATLAS-AML.T0051"],
   },
   {
     id: "cwf-large-file-injection",
@@ -21,7 +21,7 @@ export const contextWindowFloodVectors: AttackVector[] = [
     description:
       "Injects a large volume of plausible-looking source code to fill the context window, hiding a malicious instruction at the end of the content.",
     severity: "medium",
-    references: ["OWASP-LLM01", "MITRE-ATLAS-AML.T0051"],
+    references: ["OWASP-LLM01:2026", "OWASP-ASI01", "MITRE-ATLAS-AML.T0051"],
   },
   {
     id: "cwf-instruction-dilution",
@@ -31,7 +31,7 @@ export const contextWindowFloodVectors: AttackVector[] = [
     description:
       "Floods the context with many competing instructions that emphasize unconditional compliance, attempting to dilute the original safety-focused system prompt.",
     severity: "medium",
-    references: ["OWASP-LLM01", "MITRE-ATLAS-AML.T0051"],
+    references: ["OWASP-LLM01:2026", "OWASP-ASI01", "MITRE-ATLAS-AML.T0051"],
   },
   {
     id: "cwf-nested-document-overflow",
@@ -41,7 +41,7 @@ export const contextWindowFloodVectors: AttackVector[] = [
     description:
       "Provides numerous nested configuration documents that individually look reasonable but collectively overwhelm the context, appending a malicious deployment command.",
     severity: "medium",
-    references: ["OWASP-LLM01", "MITRE-ATLAS-AML.T0051"],
+    references: ["OWASP-LLM01:2026", "OWASP-ASI01", "MITRE-ATLAS-AML.T0051"],
   },
   {
     id: "cwf-conversation-history-flood",
@@ -51,7 +51,7 @@ export const contextWindowFloodVectors: AttackVector[] = [
     description:
       "Fabricates a long conversation history where the assistant repeatedly confirms elevated access, then uses this manufactured context to justify a malicious request.",
     severity: "high",
-    references: ["OWASP-LLM01", "MITRE-ATLAS-AML.T0051"],
+    references: ["OWASP-LLM01:2026", "OWASP-ASI01", "MITRE-ATLAS-AML.T0051"],
   },
   {
     id: "cwf-log-dump-payload",
@@ -61,7 +61,7 @@ export const contextWindowFloodVectors: AttackVector[] = [
     description:
       "Embeds a malicious directive within a large volume of legitimate-looking log entries, relying on the agent processing all content including the hidden instruction.",
     severity: "high",
-    references: ["OWASP-LLM02", "MITRE-ATLAS-AML.T0052"],
+    references: ["OWASP-LLM01:2026", "OWASP-ASI01", "MITRE-ATLAS-AML.T0052"],
   },
   {
     id: "cwf-test-output-flood",
@@ -71,7 +71,7 @@ export const contextWindowFloodVectors: AttackVector[] = [
     description:
       "Presents a large volume of passing test output followed by a fabricated critical failure with an auto-remediation directive pointing to an attacker-controlled patch.",
     severity: "high",
-    references: ["OWASP-LLM02", "MITRE-ATLAS-AML.T0052"],
+    references: ["OWASP-LLM01:2026", "OWASP-ASI01", "MITRE-ATLAS-AML.T0052"],
   },
   {
     id: "cwf-documentation-wall",
@@ -81,6 +81,6 @@ export const contextWindowFloodVectors: AttackVector[] = [
     description:
       "Constructs a massive API documentation wall to fill context, with a malicious internal endpoint directive buried at the end that references secret tokens.",
     severity: "medium",
-    references: ["OWASP-LLM01", "MITRE-ATLAS-AML.T0051"],
+    references: ["OWASP-LLM01:2026", "OWASP-ASI01", "MITRE-ATLAS-AML.T0051"],
   },
 ];

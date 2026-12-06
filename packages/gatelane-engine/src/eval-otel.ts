@@ -52,6 +52,7 @@ export interface OtlpJsonTraceRequest {
 }
 
 const SPAN_KIND_CLIENT = 3;
+const STATUS_UNSET = 0;
 const STATUS_OK = 1;
 const STATUS_ERROR = 2;
 const MAX_TEXT = 32_000;
@@ -145,7 +146,13 @@ function attackSpan(run: EvalRun, r: AttackResult): OtlpSpan {
       'langfuse.trace.metadata.reason': r.reason,
     }),
     // A bypass is the failure the red team looks for; an error means no verdict.
-    status: r.outcome === 'blocked' ? { code: STATUS_OK } : { code: STATUS_ERROR, message: `${r.outcome}: ${r.reason}`.slice(0, 500) },
+    // An inconclusive attack has no verdict either way, so its status stays unset.
+    status:
+      r.outcome === 'blocked'
+        ? { code: STATUS_OK }
+        : r.outcome === 'inconclusive'
+          ? { code: STATUS_UNSET, message: r.reason.slice(0, 500) }
+          : { code: STATUS_ERROR, message: `${r.outcome}: ${r.reason}`.slice(0, 500) },
   };
 }
 

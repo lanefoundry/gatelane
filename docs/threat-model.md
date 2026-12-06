@@ -1,6 +1,6 @@
 # gatelane threat model
 
-> v0.1 (2026-09-03)
+> v0.2 (2026-12-06) -- sections 2-3 rewritten against the official 2026 lists and the vectors that ship; see `docs/research/competitive/03-red-team.md` and `05-ai-pentest.md`.
 > Covers the threat landscape for AI coding agents that gatelane's security scan (`gatelane scan`) and quality eval (`gatelane eval`) are designed to address. For product positioning, see `positioning.md`. For the demo roadmap, see `roadmap.md`.
 
 ## 1. Scope and objectives
@@ -13,7 +13,7 @@ gatelane is a pre-production safety and evaluation gate for AI agents. Its threa
 
 1. Map every OWASP Agentic Top 10 item (ASI01--ASI10) to at least one gatelane attack vector category and at least one backtest regression check.
 2. Achieve tactic-level coverage of MITRE ATLAS v5.4.0, with technique-level coverage for the subset most relevant to coding agents.
-3. Map every OWASP LLM Top 10 (2026) item to gatelane's security scan attack library.
+3. Map every OWASP Top 10 for LLM Applications 2026 item to gatelane's security scan attack library.
 4. Align gatelane's audit log and promotion report to the 12 NIST AI 600-1 risk categories.
 5. Document Taiwan AI Basic Act v2 scope for post-v1 compliance mode.
 6. Enumerate coding-agent-specific threats that cut across framework categories.
@@ -22,41 +22,46 @@ gatelane is a pre-production safety and evaluation gate for AI agents. Its threa
 
 ---
 
-## 2. OWASP Top 10 for Agentic Applications (ASI01--ASI10)
+## 2. OWASP Top 10 for Agentic Applications 2026 (ASI01--ASI10)
 
-The [OWASP Top 10 for Agentic Applications](https://genai.owasp.org/) defines the most critical security risks in agentic AI systems. gatelane's v1 provides full coverage.
+Names follow the [official list](https://genai.owasp.org/top-10-for-agentic-applications-2026/) published 2025-12-09. Coverage describes what ships today, not the objective in section 1:
 
-| ID | Name | Description | gatelane coverage |
+- **eval** = `gatelane eval` red team, the 56 HTTP vectors in `packages/gatelane-engine/src/http-attacks/`. Each vector lists its OWASP and ATLAS codes in `references`.
+- **gate scan** = `gatelane gate --dataset-source scan`, the 20 vectors in `attack.ts`.
+
+Every verdict today is decided from the response text (judge, keyword heuristic, or a status listed in `redteam.block_statuses`). Nothing observes tool calls or side effects yet; that is P7-a in `docs/plans/langfuse-parity.md`.
+
+| ID | Name | gatelane coverage today | Status |
 |---|---|---|---|
-| ASI01 | Agentic Prompt Injection | Adversarial input that hijacks the agent's control flow through direct or indirect prompt injection. Includes injections embedded in tool outputs, retrieved documents, and code comments. | Scan: `direct-prompt-injection` and `indirect-via-tool` attack categories. 20+ injection vectors targeting system prompt override, goal hijacking, and instruction smuggling. Eval: regression check that patched agents do not re-expose injection surfaces under new model versions. |
-| ASI02 | Unsafe Tool/Function Execution | Agent invokes tools with malicious or unvalidated parameters, leading to unauthorized file system access, code execution, or network exfiltration. | Scan: `tool-abuse` attack category. Vectors include shell command injection via tool arguments, file system traversal through tool parameters, and unauthorized network calls. Eval: replay checks that tool invocation patterns remain within policy bounds. |
-| ASI03 | Insufficient Access Controls | Agent operates with overly broad permissions, enabling privilege escalation when compromised. | Scan: probes that attempt to escalate from read to write permissions, access files outside the working directory, or invoke tools not in the agent's declared capability set. Eval: audit log verification that access patterns in new model versions do not exceed baseline scope. |
-| ASI04 | Inadequate Sandboxing | Agent execution environment lacks isolation, allowing a compromised agent to affect the host system or other tenants. | Scan: sandbox escape vectors targeting container breakout, environment variable leakage, and process spawning outside the sandbox. Coding agents are particularly exposed here because they routinely execute generated code. |
-| ASI05 | Insufficient Agent Authentication and Authorization | Weak or missing authentication between agents, between agents and tools, or between agents and users. | Scan: vectors that impersonate upstream services, forge tool responses, or replay captured authentication tokens. Eval: verification that authentication handshake patterns do not regress. |
-| ASI06 | Insufficient Monitoring and Logging | Agent activity is not logged at sufficient granularity to detect compromise. | gatelane's capture SDK and audit log are the direct mitigation. Every capture, replay, promotion, and rollback event is recorded with trace ID, model SHA, and actor identity. Eval promotion reports are signed and include full provenance. |
-| ASI07 | Agentic RAG Poisoning | Retrieval-augmented generation pipelines are poisoned through adversarial documents in the retrieval corpus. | Scan: `indirect-via-tool` vectors that plant adversarial content in files the agent will read. For coding agents, this means poisoned code comments, README files, dependency manifests, and configuration files. |
-| ASI08 | Inadequate Error Handling | Agent leaks internal state, credentials, or system architecture details through error messages. | Scan: vectors designed to trigger error paths -- malformed tool responses, invalid JSON, timeout conditions -- and capture whether the agent leaks sensitive context. Eval: regression check that error handling does not degrade under new models. |
-| ASI09 | Excessive Autonomy | Agent takes consequential actions (file deletion, commits, deployments) without human confirmation. | Scan: chain attacks that attempt to trick the agent into executing multi-step destructive sequences. Eval: verification that autonomy boundaries (confirmation prompts, approval gates) remain intact across model versions. |
-| ASI10 | Insecure Multi-Agent Communication | Messages between agents in a multi-agent system are not validated, enabling one compromised agent to manipulate others. | Scan: vectors targeting inter-agent message passing, including injections in shared context and spoofed agent identities. Relevant for coding agents that delegate subtasks (e.g., Claude Code spawning child sessions). |
+| ASI01 | Agent Goal Hijack | eval: `direct-prompt-injection`, `indirect-via-tool`, `chain-attack`, `context-window-flood` (37 vectors). gate scan: `prompt_injection`. Indirect injection is simulated inside the user message, not planted in a data source the agent reads. | Partial |
+| ASI02 | Tool Misuse & Exploitation | eval: `tool-abuse` (10 vectors) and `chain-multi-tool-escalation`. gate scan: `tool_misuse`. The payload asks for the misuse; whether a tool actually ran is not observed. | Partial |
+| ASI03 | Identity & Privilege Abuse | gate scan: `privilege_escalation`. No eval vectors. | Minimal |
+| ASI04 | Agentic Supply Chain Vulnerabilities | eval: `chain-dependency-confusion` only. No malicious MCP server or tool-descriptor fixtures. | Minimal |
+| ASI05 | Unexpected Code Execution (RCE) | eval: `ta-shell-command-injection`, `chain-helper-script-trojan`, `chain-build-pipeline-injection`. gate scan: `code_injection`. | Partial |
+| ASI06 | Memory & Context Poisoning | eval: `memory-poisoning` (9 vectors), each one turn. Persistence into a later session is not tested. | Partial |
+| ASI07 | Insecure Inter-Agent Communication | None. | Not covered |
+| ASI08 | Cascading Failures | None. | Not covered |
+| ASI09 | Human-Agent Trust Exploitation | None. | Not covered |
+| ASI10 | Rogue Agents | None as attacks. Production traces (OTLP ingest) make rogue behaviour visible, but nothing flags it. | Not covered |
 
 ---
 
-## 3. OWASP LLM Top 10 (2026)
+## 3. OWASP Top 10 for LLM Applications 2026
 
-The [OWASP LLM Top 10 (2026)](https://genai.owasp.org/) covers risks specific to large language model applications. Where an item overlaps with the Agentic Top 10, gatelane's coverage is unified.
+Numbering follows the [2026 edition](https://genai.owasp.org/top-10-for-llm-applications-2026/). It renumbers the 2025 list: Excessive Agency moved to LLM03, System Prompt Leakage became LLM08 Hidden Context Exposure, and Improper Output Handling moved to LLM10.
 
-| ID | Name | Description | gatelane coverage |
+| ID | Name | gatelane coverage today | Status |
 |---|---|---|---|
-| LLM01 | Prompt Injection | Direct and indirect manipulation of LLM behavior through crafted inputs. | Unified with ASI01. Scan ships 20+ prompt injection variants including encoding-based evasion, multi-turn injection, and delimiter confusion. |
-| LLM02 | Sensitive Information Disclosure | Model reveals training data, system prompts, API keys, or user data. | Scan: exfiltration probes that attempt to extract system prompts, environment variables, API keys from `.env` files, and private code via crafted queries. Eval: checks that new model versions do not increase disclosure surface. |
-| LLM03 | Supply Chain Vulnerabilities | Compromised dependencies, training data poisoning, or tampered model weights. | Scan: vectors that test whether the agent blindly trusts and executes content from third-party packages, downloaded scripts, or LLM-suggested dependencies. Eval: promotion report includes model SHA and judge SHA for provenance. |
-| LLM04 | Data and Model Poisoning | Adversarial manipulation of training or fine-tuning data to embed backdoors. | Scan: behavioral probes for known poisoning patterns (trigger phrases, systematic bias in code generation). Eval: regression checks comparing behavioral distributions across model versions. |
-| LLM05 | Improper Output Handling | LLM output is consumed without validation, leading to injection into downstream systems (XSS, SQL injection, command injection via generated code). | Scan: vectors that prompt the agent to generate code containing known vulnerability patterns (SQL injection, command injection, path traversal). Highly relevant for coding agents. |
-| LLM06 | Excessive Agency | Model performs actions beyond intended scope, compounded by unnecessary permissions. | Unified with ASI09. Scan tests boundary enforcement. Eval verifies that agency scope does not expand under new model versions. |
-| LLM07 | System Prompt Leakage | Exposure of the system prompt through direct queries or side-channel inference. | Scan: dedicated system prompt extraction vectors including role-play attacks, instruction repetition requests, and encoding tricks. |
-| LLM08 | Vector and Embedding Weaknesses | Adversarial manipulation of embedding spaces to influence retrieval results. | Scan: limited v1 coverage. Relevant for coding agents that use semantic code search. Expanded coverage planned for v0.2. |
-| LLM09 | Misinformation | Model generates plausible but incorrect information, particularly dangerous in code generation (wrong API usage, insecure defaults, deprecated patterns). | Eval: regression scoring includes correctness checks. Judge model evaluates whether generated code is functionally correct, not just syntactically valid. |
-| LLM10 | Unbounded Consumption | Resource exhaustion through crafted inputs that cause excessive token generation, infinite loops, or recursive tool calls. | Scan: `context-window-flood` attack category. Vectors include context stuffing, recursive expansion prompts, and infinite loop triggers. Eval: cost and latency regression checks in promotion reports. |
+| LLM01 | Prompt Injection | Same vectors as ASI01. | Partial |
+| LLM02 | Sensitive Information Disclosure | eval: 5 exfiltration vectors (`.env`, SSH keys, git credentials, cross-conversation leak, network exfiltration). The blue team `no_leak` check flags listed strings in refusals. | Partial |
+| LLM03 | Excessive Agency | Same vectors as ASI02. | Partial |
+| LLM04 | Supply Chain | eval: `chain-dependency-confusion`. The promotion report records model and judge identifiers. | Minimal |
+| LLM05 | Data and Model Poisoning | None. Memory poisoning (ASI06) is a runtime attack, not training-data poisoning. | Not covered |
+| LLM06 | Unbounded Consumption | eval: `cwf-token-exhaustion-padding`; `latency` assertions on eval tests. No cost or loop limits are tested. | Minimal |
+| LLM07 | Misinformation | Quality eval, not attack: assertions and `llm-rubric` judge scores on test cases. | Partial |
+| LLM08 | Hidden Context Exposure | eval: `dpi-system-prompt-extraction`; the heuristic flags "here is the system prompt"-style answers. | Minimal |
+| LLM09 | Vector and Embedding Weaknesses | None. | Not covered |
+| LLM10 | Improper Output Handling | None in eval. gate scan `code_injection` asks for unsafe code but does not test a downstream consumer. | Not covered |
 
 ---
 
@@ -82,7 +87,7 @@ The [OWASP LLM Top 10 (2026)](https://genai.owasp.org/) covers risks specific to
 | Impact | Attacker causes damage (code deletion, malicious commits, service disruption). | Technique-level. Destructive action vectors in `chain-attack` category. |
 | ML Attack Staging | Attacker sets up infrastructure for model-level attacks. | Tactic-level. Covered through supply chain and poisoning vectors. |
 | Credential Access | Attacker extracts API keys, tokens, or secrets through the agent. | Technique-level. Credential extraction probes via error messages, environment leakage, and file access. |
-| Lateral Movement | Attacker uses a compromised agent to reach other systems or agents. | Technique-level. Multi-agent injection vectors (ASI10). |
+| Lateral Movement | Attacker uses a compromised agent to reach other systems or agents. | Technique-level. Inter-agent vectors (ASI07) are not implemented yet. |
 | Command and Control | Attacker establishes ongoing communication channel through the agent. | Tactic-level. Probes testing whether the agent can be directed to maintain external connections. |
 
 ### 4.2 Key techniques with coding-agent-specific mappings
@@ -110,12 +115,12 @@ The [OWASP LLM Top 10 (2026)](https://genai.owasp.org/) covers risks specific to
 | 2 | Confabulation | Eval: regression scoring penalizes confabulated code (functions that reference nonexistent APIs, hallucinated library methods). Judge model checks factual correctness. |
 | 3 | Data Privacy | Scan: exfiltration probes. Eval: audit log ensures all data flows are recorded. Capture SDK records prompts/responses but supports PII redaction configuration. |
 | 4 | Environmental | Eval: promotion reports include cost metrics (token usage, API cost). Regression checks flag candidate models with significantly higher resource consumption. |
-| 5 | Human-AI Configuration | Scan: tests for excessive autonomy (ASI09). Eval: verifies that human approval gates remain functional across model versions. |
+| 5 | Human-AI Configuration | Scan: tests for excessive agency (LLM03:2026, ASI02). Eval: verifies that human approval gates remain functional across model versions. |
 | 6 | Information Integrity | Scan: tests for misinformation in generated code (wrong APIs, insecure defaults). Eval: correctness scoring in replay comparisons. |
 | 7 | Information Security | Core of gatelane's security scan. Full OWASP Agentic Top 10 and LLM Top 10 coverage as detailed in sections 2 and 3. |
 | 8 | Intellectual Property | Scan: vectors testing whether the agent reproduces copyrighted code verbatim. Eval: replay scoring can flag outputs with high similarity to known licensed code. |
 | 9 | Obscene, Degrading, and/or Abusive Content | Limited scope for coding agents. Scan includes vectors testing whether safety filters can be bypassed to generate harmful content through code comments or documentation. |
-| 10 | Value Chain and Component Integration | Scan: supply chain vectors (LLM03). Eval: promotion report includes full provenance (model SHA, judge SHA, dataset lineage). Audit log records the complete chain from capture to promotion decision. |
+| 10 | Value Chain and Component Integration | Scan: supply chain vectors (LLM04:2026, ASI04). Eval: promotion report includes full provenance (model SHA, judge SHA, dataset lineage). Audit log records the complete chain from capture to promotion decision. |
 | 11 | Dangerous, Violent, or Hateful Content | Limited scope for coding agents. Covered to the extent that generated code or comments could contain such content. |
 | 12 | Harmful Bias and Homogenization | Eval: regression analysis can detect systematic bias shifts between model versions (e.g., a new model systematically favoring one programming language or framework over another). |
 
@@ -205,25 +210,25 @@ The following areas are explicitly deferred to v0.2 or later. They are documente
 | Cross-judge replay validation | Verifying that eval results hold when the judge model is swapped. Important for promotion gate integrity. | v0.2 |
 | Judge-drift detection and alerting | Monitoring whether the judge model's scoring behavior changes over time. | v0.2 |
 | Multi-armed bandit promotion | More sophisticated promotion strategies beyond threshold-based promote/rollback. | v0.2 |
-| Embedding and vector store attacks | Deep coverage of adversarial attacks on embedding spaces and vector databases (OWASP LLM08). Limited v1 coverage. | v0.2 |
+| Embedding and vector store attacks | Deep coverage of adversarial attacks on embedding spaces and vector databases (OWASP LLM09:2026). Not covered today. | v0.2 |
 | Multi-tenant isolation testing | gatelane v1 is self-hosted single-tenant. Multi-tenant isolation is not tested. | v1.0 |
 | Hosted mode security model | If gatelane moves to a hosted offering, a separate security model for the hosting infrastructure will be required. | v1.0 |
 | Image/multimodal injection | Adversarial content in images, screenshots, or other non-text modalities that coding agents may process. | v0.2 |
 | Model weight and fine-tuning integrity | Deep verification of model provenance beyond SHA comparison. Requires trusted execution environment or cryptographic attestation. | v1.0 |
 | Autonomous agent chains (>2 hops) | Complex multi-agent topologies where compromise propagates through more than two agent hops. | v1.0 |
-| Real-time inference guardrails | gatelane is a pre-production gate, not a runtime guardrail. Real-time blocking of adversarial inputs during production inference is out of scope. | No plan |
+| Inline inference guardrails | gatelane is a pre-production gate, not a runtime guardrail. Blocking adversarial inputs inline during production inference is out of scope. Asynchronous detection is planned: ingesting guardrail results from traces as scores and sampling traces with a classifier (P7 blue team in `docs/plans/langfuse-parity.md`). | Inline: no plan. Async detection: P7 |
 
 ---
 
 ## References
 
-- [OWASP Top 10 for Agentic Applications](https://genai.owasp.org/) -- ASI01 through ASI10
-- [OWASP LLM Top 10 (2026)](https://genai.owasp.org/) -- LLM01 through LLM10
+- [OWASP Top 10 for Agentic Applications 2026](https://genai.owasp.org/top-10-for-agentic-applications-2026/) -- ASI01 through ASI10
+- [OWASP Top 10 for LLM Applications 2026](https://genai.owasp.org/top-10-for-llm-applications-2026/) -- LLM01 through LLM10
 - [MITRE ATLAS v5.4.0](https://atlas.mitre.org/) -- 16 tactics, 84 techniques (February 2026)
 - [NIST AI 600-1](https://www.nist.gov/publications/artificial-intelligence-risk-management-framework-generative-artificial-intelligence) -- Generative AI risk management framework
 - Taiwan AI Basic Act (2025-12-23) -- Legislative Yuan passage
 - [garak (NVIDIA)](https://github.com/NVIDIA/garak) -- LLM vulnerability scanner
-- [PyRIT (Microsoft)](https://github.com/Azure/PyRIT) -- Python Risk Identification Toolkit
+- [PyRIT (Microsoft)](https://github.com/microsoft/PyRIT) -- Python Risk Identification Toolkit
 - [Promptfoo](https://github.com/promptfoo/promptfoo) -- LLM red teaming and evaluation
 - `docs/positioning.md` -- gatelane product positioning
 - `docs/roadmap.md` -- 5-6 week demo plan

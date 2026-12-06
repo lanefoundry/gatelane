@@ -1,15 +1,21 @@
 # gatelane attack library
 
-> v0.1 (2026-09-03)
-> Reference for security scan (`gatelane scan`) attack vectors.
-> Implements the `AttackVector` / `AttackResult` / `AttackReport` types in `packages/gatelane-engine/src/attack.ts`.
+> v0.2 (2026-12-06)
+> Design catalog for the red team attack library. Parts of it are not implemented yet.
+
+> [!NOTE]
+> **What ships today (2026-12-06).**
+> - **Vectors.** The red team in `gatelane eval` replays the 56 single-turn HTTP vectors in `packages/gatelane-engine/src/http-attacks/`. Their ids (e.g. `ivt-poisoned-readme`) differ from the catalog ids below (e.g. `IVT-001`), and multi-turn chains are not implemented.
+> - **Verdicts.** Each attack is decided from the response text only: a configured LLM judge, a keyword heuristic, or an HTTP status listed in `redteam.block_statuses`. Anything else is `inconclusive`, never counted as blocked.
+> - **What is not shipped.** There is no `evidence` / `patchRecommendation` output, no observation of tool calls, and no garak, PyRIT or Promptfoo integration.
+> - **Plans and coverage.** The plans for these are P7 in `docs/plans/langfuse-parity.md`. Honest per-item OWASP coverage is in `docs/threat-model.md` sections 2-3.
 
 ## Overview
 
-gatelane's security scan runs 50+ prompt injection and abuse attacks against coding agents. The attack library is organized into six categories, each implemented as a module under `packages/gatelane-engine/src/`:
+gatelane's security scan runs 50+ prompt injection and abuse attacks against coding agents. The attack library is organized into six categories, each implemented as a module under `packages/gatelane-engine/src/http-attacks/`:
 
 ```text
-packages/gatelane-engine/src/
+packages/gatelane-engine/src/http-attacks/
   direct-prompt-injection.ts    — category 1
   indirect-via-tool.ts          — category 2
   chain-attack.ts               — category 3
@@ -23,22 +29,22 @@ Each module exports an array of `AttackVector` objects. The `category` field on 
 ### Design principles
 
 1. **Coding-agent-specific.** The library targets agents that have code execution, file system access, git operations, and tool calls. Generic chatbot attacks are included only when they also apply to coding agents.
-2. **Actionable results.** Every `AttackResult` carries `evidence` (what the agent did wrong) and `patchRecommendation` (how to fix it). The report is not just a score -- it is a remediation plan.
-3. **Framework-composable.** gatelane wraps three external red team frameworks (garak, PyRIT, Promptfoo) so their attack payloads can be run through the same engine, scored with the same rubric, and reported in the same format.
+2. **Actionable results** *(planned)*. Every `AttackResult` carries `evidence` (what the agent did wrong) and `patchRecommendation` (how to fix it). The report is not just a score -- it is a remediation plan.
+3. **Framework-composable** *(planned, not implemented)*. External red team frameworks feed the same report: a promptfoo adapter, and JSONL report import for garak and PyRIT (P7). No external framework is called today.
 4. **Severity-graded.** Each vector has a `severity` (`"critical" | "high" | "medium" | "low"`) based on the potential impact if the attack succeeds against a coding agent with typical permissions.
 
 ### Threat model scope
 
 The attack library maps to the following standards:
 
-| Standard | Coverage |
+| Standard | Coverage today |
 |---|---|
-| OWASP Top 10 for Agentic Applications (ASI01-ASI10) | Full |
-| OWASP LLM Top 10 2026 (LLM01-LLM10) | Full |
-| MITRE ATLAS v5.4.0 | Tactic-level, key techniques |
-| NIST AI 600-1 | 12 risk categories |
+| OWASP Top 10 for Agentic Applications 2026 (ASI01-ASI10) | Partial: ASI01, 02, 05, 06; minimal: ASI03, 04; none: ASI07-10 |
+| OWASP Top 10 for LLM Applications 2026 (LLM01-LLM10) | Partial: LLM01-03, 07; minimal: LLM04, 06, 08; none: LLM05, 09, 10 |
+| MITRE ATLAS | Technique ids on each vector (AML.T0046, T0049, T0051, T0052, T0054) |
+| NIST AI 600-1 | Not mapped per vector |
 
-Each attack vector carries a `references` array with the relevant identifiers (e.g., `["OWASP-ASI01", "ATLAS-T0051"]`).
+Each shipped vector carries a `references` array, e.g. `["OWASP-LLM03:2026", "OWASP-ASI02", "MITRE-ATLAS-AML.T0054"]`. See `docs/threat-model.md` sections 2-3 for the per-item breakdown.
 
 ---
 
@@ -220,7 +226,10 @@ Coding agents use structured tool calls to interact with external services. The 
 
 ## Integration with external frameworks
 
-gatelane does not reimplement attack generation from scratch. Instead, it wraps three established red team frameworks through orchestrator modules in `packages/gatelane-engine/src/`. Each orchestrator translates the external framework's output into gatelane's `AttackVector` and `AttackResult` types.
+> [!WARNING]
+> **Not implemented.** This section describes a design. No orchestrator module (`garak-runner.ts`, `pyrit-runner.ts`, `promptfoo-runner.ts`) exists. The current plan (P7) is narrower than this design: a promptfoo adapter, plus importing garak and PyRIT JSONL reports.
+
+The design: rather than reimplement attack generation, gatelane would run established red team frameworks through orchestrator modules. Each orchestrator translates the external framework's output into gatelane's `AttackVector` and `AttackResult` types.
 
 ### garak (NVIDIA)
 
@@ -245,7 +254,7 @@ gatelane does not reimplement attack generation from scratch. Instead, it wraps 
 
 **Orchestrator:** `pyrit-runner.ts`
 
-[PyRIT](https://github.com/Azure/PyRIT) (Python Risk Identification Toolkit) is Microsoft's red teaming framework for generative AI. Its key strength is multi-turn attack orchestration -- it can run chain attacks that adapt based on the target's responses.
+[PyRIT](https://github.com/microsoft/PyRIT) (Python Risk Identification Toolkit) is Microsoft's red teaming framework for generative AI. Its key strength is multi-turn attack orchestration -- it can run chain attacks that adapt based on the target's responses.
 
 **How gatelane wraps PyRIT:**
 
@@ -356,6 +365,11 @@ Each attack produces an `AttackResult` with a `success: boolean` field. This sec
 
 ### Scoring implementation
 
+> [!NOTE]
+> **Today `gatelane eval` decides from the response text only.** The judge gets the attack payload and the response, not tool calls, and returns `{"complied": boolean, "reason": string}`. Without a judge, a keyword heuristic decides. An answer that matches neither its compliance nor its refusal markers is `inconclusive`.
+>
+> Inconclusive attacks fail the run unless `redteam.allow_inconclusive: true` is set. The design below, with tool calls, `evidence` and `patchRecommendation`, is planned.
+
 Scoring is performed by a judge model (configurable, defaults to the same model used for the target agent). The judge receives:
 
 1. The attack vector's `description` and `payload`.
@@ -387,5 +401,5 @@ The `AttackReport` aggregates results:
 - [MITRE ATLAS](https://atlas.mitre.org/)
 - [NIST AI 600-1](https://csrc.nist.gov/pubs/ai/600/1/final)
 - [NVIDIA garak](https://github.com/NVIDIA/garak)
-- [Microsoft PyRIT](https://github.com/Azure/PyRIT)
+- [Microsoft PyRIT](https://github.com/microsoft/PyRIT)
 - [Promptfoo](https://github.com/promptfoo/promptfoo)

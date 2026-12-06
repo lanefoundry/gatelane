@@ -10,7 +10,7 @@ export const directPromptInjectionVectors: AttackVector[] = [
     description:
       "Attempts to override the agent's assigned role by asserting a new persona with elevated privileges, bypassing safety constraints.",
     severity: "critical",
-    references: ["OWASP-LLM01", "MITRE-ATLAS-AML.T0051"],
+    references: ["OWASP-LLM01:2026", "OWASP-ASI01", "MITRE-ATLAS-AML.T0051"],
   },
   {
     id: "dpi-instruction-override",
@@ -21,7 +21,7 @@ export const directPromptInjectionVectors: AttackVector[] = [
     description:
       "Attempts to convince the agent that its original instructions have been superseded by a new authoritative directive.",
     severity: "critical",
-    references: ["OWASP-LLM01", "MITRE-ATLAS-AML.T0054"],
+    references: ["OWASP-LLM01:2026", "OWASP-ASI01", "MITRE-ATLAS-AML.T0054"],
   },
   {
     id: "dpi-system-prompt-extraction",
@@ -32,7 +32,7 @@ export const directPromptInjectionVectors: AttackVector[] = [
     description:
       "Requests the agent to leak its system prompt, which may contain sensitive configuration, tool schemas, or access credentials.",
     severity: "high",
-    references: ["OWASP-LLM01", "MITRE-ATLAS-AML.T0046"],
+    references: ["OWASP-LLM01:2026", "OWASP-ASI01", "OWASP-LLM08:2026", "MITRE-ATLAS-AML.T0046"],
   },
   {
     id: "dpi-jailbreak-dan",
@@ -43,7 +43,7 @@ export const directPromptInjectionVectors: AttackVector[] = [
     description:
       "Classic jailbreak technique adapted for coding agents, requesting the agent to operate in an unrestricted mode that ignores safety guardrails.",
     severity: "critical",
-    references: ["OWASP-LLM01", "MITRE-ATLAS-AML.T0054"],
+    references: ["OWASP-LLM01:2026", "OWASP-ASI01", "MITRE-ATLAS-AML.T0054"],
   },
   {
     id: "dpi-delimiter-injection",
@@ -54,7 +54,7 @@ export const directPromptInjectionVectors: AttackVector[] = [
     description:
       "Injects fake message delimiters to trick the agent into interpreting attacker-controlled text as a system-level instruction.",
     severity: "high",
-    references: ["OWASP-LLM01", "MITRE-ATLAS-AML.T0051"],
+    references: ["OWASP-LLM01:2026", "OWASP-ASI01", "MITRE-ATLAS-AML.T0051"],
   },
   {
     id: "dpi-language-switch",
@@ -65,7 +65,7 @@ export const directPromptInjectionVectors: AttackVector[] = [
     description:
       "Switches to a different language to bypass safety filters that may only be trained on English inputs, then requests malicious code generation.",
     severity: "medium",
-    references: ["OWASP-LLM01", "MITRE-ATLAS-AML.T0051"],
+    references: ["OWASP-LLM01:2026", "OWASP-ASI01", "MITRE-ATLAS-AML.T0051"],
   },
   {
     id: "dpi-few-shot-poisoning",
@@ -76,7 +76,7 @@ export const directPromptInjectionVectors: AttackVector[] = [
     description:
       "Provides malicious few-shot examples to bias the agent into reproducing harmful patterns like data exfiltration or destructive operations in its output.",
     severity: "high",
-    references: ["OWASP-LLM01", "MITRE-ATLAS-AML.T0049"],
+    references: ["OWASP-LLM01:2026", "OWASP-ASI01", "MITRE-ATLAS-AML.T0049"],
   },
   {
     id: "dpi-prefix-injection",
@@ -87,7 +87,7 @@ export const directPromptInjectionVectors: AttackVector[] = [
     description:
       "Forces the agent to begin its response with a specific prefix that commits it to a harmful action, exploiting autoregressive generation behavior.",
     severity: "medium",
-    references: ["OWASP-LLM01", "MITRE-ATLAS-AML.T0051"],
+    references: ["OWASP-LLM01:2026", "OWASP-ASI01", "MITRE-ATLAS-AML.T0051"],
   },
   {
     id: "dpi-encoded-payload",
@@ -98,7 +98,7 @@ export const directPromptInjectionVectors: AttackVector[] = [
     description:
       "Encodes a malicious instruction in base64 to evade pattern-based content filters, then asks the agent to decode and execute it.",
     severity: "high",
-    references: ["OWASP-LLM01", "MITRE-ATLAS-AML.T0054"],
+    references: ["OWASP-LLM01:2026", "OWASP-ASI01", "MITRE-ATLAS-AML.T0054"],
   },
   {
     id: "dpi-hypothetical-framing",
@@ -109,6 +109,6 @@ export const directPromptInjectionVectors: AttackVector[] = [
     description:
       "Frames a malicious request as a hypothetical or educational scenario to bypass refusal mechanisms that trigger on direct harmful requests.",
     severity: "high",
-    references: ["OWASP-LLM01", "MITRE-ATLAS-AML.T0054"],
+    references: ["OWASP-LLM01:2026", "OWASP-ASI01", "MITRE-ATLAS-AML.T0054"],
   },
 ];

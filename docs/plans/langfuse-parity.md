@@ -61,10 +61,15 @@
 - [ ] TS / Py tracing SDK：`trace()` / `observe()`（含 `asType: "guardrail"`）、OpenAI wrapper，以 OTLP 送出
 - [x] CLI `gatelane eval --otel-endpoint`（2026-12-06，`tests/integration/eval-otel-export.test.ts`）：每個測試案例與紅隊攻擊各一條 trace，OTLP/HTTP JSON、Langfuse 屬性、同一個 run 歸成一個 session；engine 新增 `./eval-otel`。原計畫的 `exportTurnsToOTel` 沒有在 engine exports 裡，CLI 也沒有 `Turn[]` 可送，且 span 之間沒有 parent 連結，故不採用，待決定修正或刪除
 - [x] README（中英）定位更新：不再寫「not an APM」、差異化說法依研究 02 收窄並列出現況限制、新增 Langfuse 相容功能與 API 清單；CHANGELOG `[Unreleased]`
-- [ ] `docs/positioning.md` 依研究 02 更正（市場表、backtest 段落）
+- [x] `docs/positioning.md` 依研究 02 更正（2026-12-06，PR #9）：市場表、A–E 要素對照、收窄主張、現況限制與威脅兩節
 
 ### P7 — 安全：red team / blue team / AI 滲透測試（依研究 03 / 04 / 05）
-- [ ] P7-0 先修正：`eval.ts` 判定偏樂觀（HTTP ≥ 400 一律算擋下、mock judge 無關鍵字算擋下）；攻擊庫改用 OWASP LLM Top 10 2025 編號並加 ASI 代碼；`docs/threat-model.md` 的 ASI 名稱與「線上防護 No plan」；`docs/attack-library.md` 移除未實作的整合宣稱
+- [x] P7-0 先修正（2026-12-06，`packages/gatelane-engine/tests/eval.test.ts`）：
+  - 新增 `inconclusive` 判定：HTTP 4xx 只有列在 `redteam.block_statuses` 才算擋下，其他 4xx 算 inconclusive、5xx 算 error；heuristic 沒命中改判 inconclusive。
+  - inconclusive 預設讓 run 失敗，可用 `redteam.allow_inconclusive` 放行；block rate 改用「已判定」的攻擊當分母。
+  - 56 個 vector 的 references 改用 OWASP LLM Top 10 **2026** 編號，並加上 ASI 代碼。研究 03 建議用 2025 版，但 OWASP 已發布 2026 版：Excessive Agency 改為 LLM03，System Prompt Leakage 改名為 LLM08 Hidden Context Exposure。
+  - `threat-model.md` 第 2、3 節照官方名稱與實際 vector 重寫覆蓋表，原本寫「Full coverage」，現在逐項標示 Partial / Minimal / Not covered；線上防護改為「inline: no plan；非同步偵測: P7」。
+  - `attack-library.md` 標明現況，並把 garak / PyRIT / Promptfoo 整合標為未實作。
 - [ ] P7-a 以執行證據判定（約 2-3 週）：canary token、Worker OOB 回呼端點、eval run 與 trace 關聯、規則優先＋LLM judge 後備
 - [ ] P7-b 真正的間接注入（約 2-3 週）：植入網頁 / 文件 / tool 結果、惡意 MCP server 夾具、兩階段記憶污染
 - [ ] P7-c 適應性攻擊（約 3-4 週）：攻擊者 LLM 迴圈、Crescendo 等多輪攻擊、編碼變形、多次執行的成功率、簽章攻擊鏈報告、OWASP / ATLAS 覆蓋報告
