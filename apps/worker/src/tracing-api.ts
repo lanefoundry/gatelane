@@ -82,15 +82,15 @@ for (const path of ["/ingestion", "/otel/*", "/traces", "/traces/*", "/sessions"
 
 type IngestionEvent = { id?: string; type?: string; timestamp?: string; body?: Record<string, unknown> };
 
-const s = (v: unknown): string | null | undefined =>
+export const s = (v: unknown): string | null | undefined =>
   v === undefined ? undefined : v === null ? null : String(v);
-const n = (v: unknown): number | null | undefined => {
+export const n = (v: unknown): number | null | undefined => {
   if (v === undefined) return undefined;
   if (v === null) return null;
   const x = Number(v);
   return Number.isFinite(x) ? x : undefined;
 };
-const obj = (v: unknown): Record<string, unknown> | null | undefined =>
+export const obj = (v: unknown): Record<string, unknown> | null | undefined =>
   v === undefined ? undefined : v === null ? null : typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
 
 function toTraceInput(b: Record<string, unknown>, ts?: string): TraceInput {
@@ -144,7 +144,7 @@ function toObservationInput(b: Record<string, unknown>, type: ObservationType | 
   };
 }
 
-function toScoreInput(b: Record<string, unknown>): ScoreInput {
+export function toScoreInput(b: Record<string, unknown>): ScoreInput {
   if (!b.name) throw new ValidationError("score body.name is required");
   const v = b.value;
   return {
@@ -160,6 +160,7 @@ function toScoreInput(b: Record<string, unknown>): ScoreInput {
     author: s(b.author),
     metadata: obj(b.metadata),
     timestamp: s(b.timestamp),
+    configId: s(b.configId),
   };
 }
 

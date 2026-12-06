@@ -6,6 +6,7 @@
  * can be created at start and updated at end (Langfuse ingestion semantics).
  */
 import type { Env } from "./types.js";
+import { inferCostUsd } from "./pricing.js";
 
 export type ObservationType =
   | "span"
@@ -78,6 +79,9 @@ export interface ScoreInput {
   author?: string | null;
   metadata?: Record<string, unknown> | null;
   timestamp?: string | null;
+  /** Validate against this score config (range / categories / type). */
+  configId?: string | null;
+  queueId?: string | null;
 }
 
 type Row = Record<string, unknown>;
@@ -170,6 +174,12 @@ export async function upsertObservation(env: Env, o: ObservationInput): Promise<
   const p = <T>(next: T | undefined, col: string): T | null =>
     pick(next, (prev?.[col] as T | null | undefined) ?? null);
 
+  const model = p(o.model, "model");
+  const tokensIn = p(o.tokensIn, "tokens_in");
+  const tokensOut = p(o.tokensOut, "tokens_out");
+  let costUsd = p(o.costUsd, "cost_usd");
+  if (costUsd === null && model) costUsd = await inferCostUsd(env, model, tokensIn, tokensOut, startTime);
+
   await env.DB.prepare(
     `INSERT OR REPLACE INTO observations
       (id, trace_id, parent_observation_id, type, name, start_time, end_time, completion_start_time,
@@ -187,16 +197,16 @@ export async function upsertObservation(env: Env, o: ObservationInput): Promise<
       startTime,
       p(o.endTime, "end_time"),
       p(o.completionStartTime, "completion_start_time"),
-      p(o.model, "model"),
+      model,
       p(toJson(o.modelParameters), "model_parameters"),
       p(toJson(o.input), "input"),
       p(toJson(o.output), "output"),
       JSON.stringify(metadata),
       o.level ?? (prev?.level as string | undefined) ?? "DEFAULT",
       p(o.statusMessage, "status_message"),
-      p(o.tokensIn, "tokens_in"),
-      p(o.tokensOut, "tokens_out"),
-      p(o.costUsd, "cost_usd"),
+      tokensIn,
+      tokensOut,
+      costUsd,
       p(o.promptName, "prompt_name"),
       p(o.promptVersion, "prompt_version"),
       o.environment ?? (prev?.environment as string | undefined) ?? "default",
@@ -206,11 +216,17 @@ export async function upsertObservation(env: Env, o: ObservationInput): Promise<
     .run();
 }
 
-export async function insertScore(env: Env, s: ScoreInput): Promise<string> {
+/**
+ * Validate a score and resolve its stored value and type, including the
+ * score-config checks. No writes, so callers can validate a batch first.
+ */
+export async function normalizeScore(
+  env: Env,
+  s: ScoreInput,
+): Promise<{ value: number | null; stringValue: string | null; dataType: ScoreDataType }> {
   if (!s.traceId && !s.sessionId) {
     throw new ValidationError("score needs traceId or sessionId");
   }
-  const id = s.id ?? crypto.randomUUID();
   let value: number | null = null;
   let stringValue: string | null = null;
   let dataType: ScoreDataType = s.dataType ?? "NUMERIC";
@@ -234,14 +250,34 @@ export async function insertScore(env: Env, s: ScoreInput): Promise<string> {
     throw new ValidationError("CATEGORICAL score needs a string value");
   }
 
+  if (s.configId) {
+    const cfg = await env.DB.prepare("SELECT * FROM score_configs WHERE id = ?").bind(s.configId).first<Row>();
+    if (!cfg) throw new ValidationError(`score config "${s.configId}" not found`);
+    if (cfg.archived) throw new ValidationError(`score config "${cfg.name}" is archived`);
+    if (cfg.data_type !== dataType) throw new ValidationError(`score config "${cfg.name}" expects ${cfg.data_type}, got ${dataType}`);
+    if (dataType === "NUMERIC") {
+      if (cfg.min_value != null && (value as number) < Number(cfg.min_value)) throw new ValidationError(`value below min ${cfg.min_value}`);
+      if (cfg.max_value != null && (value as number) > Number(cfg.max_value)) throw new ValidationError(`value above max ${cfg.max_value}`);
+    }
+    if (dataType === "CATEGORICAL") {
+      const cats = parseJson(cfg.categories, []) as string[];
+      if (cats.length && !cats.includes(stringValue as string)) throw new ValidationError(`value must be one of: ${cats.join(", ")}`);
+    }
+  }
+  return { value, stringValue, dataType };
+}
+
+export async function insertScore(env: Env, s: ScoreInput): Promise<string> {
+  const { value, stringValue, dataType } = await normalizeScore(env, s);
+  const id = s.id ?? crypto.randomUUID();
   const timestamp = s.timestamp ?? nowIso();
   if (s.traceId) await ensureTrace(env, s.traceId, timestamp);
 
   await env.DB.prepare(
     `INSERT OR REPLACE INTO scores
       (id, trace_id, observation_id, session_id, name, value, string_value, data_type,
-       source, comment, author, metadata, timestamp)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       source, comment, author, metadata, timestamp, config_id, queue_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
       id,
@@ -257,6 +293,8 @@ export async function insertScore(env: Env, s: ScoreInput): Promise<string> {
       s.author ?? null,
       JSON.stringify(s.metadata ?? {}),
       timestamp,
+      s.configId ?? null,
+      s.queueId ?? null,
     )
     .run();
   return id;
@@ -336,6 +374,8 @@ export function rowToScore(r: Row): Record<string, unknown> {
     comment: r.comment ?? null,
     author: r.author ?? null,
     metadata: parseJson(r.metadata, {}),
+    configId: r.config_id ?? null,
+    queueId: r.queue_id ?? null,
     timestamp: r.timestamp,
   };
 }

@@ -1,6 +1,16 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { getToken, setToken } from "../lib/api";
 
 const NAV_ITEMS = [
+  { label: "Traces", href: "#traces" },
+  { label: "Sessions", href: "#sessions" },
+  { label: "Metrics", href: "#metrics" },
+  { label: "Scores", href: "#scores" },
+  { label: "Evaluators", href: "#evaluators" },
+  { label: "Annotation", href: "#annotation" },
+  { label: "Eval datasets", href: "#eval-datasets" },
+  { label: "Model prices", href: "#model-prices" },
   { label: "Captures", href: "#captures" },
   { label: "Datasets", href: "#datasets" },
   { label: "Replay Runs", href: "#replay-runs" },
@@ -40,6 +50,7 @@ export function Layout({ children, current }: { children: ReactNode; current: st
             {item.label}
           </a>
         ))}
+        <TokenField />
         <div style={{ padding: "24px 20px 0", fontSize: 11, color: "#6b7280" }}>
           v0.0.0-dev
         </div>
@@ -48,5 +59,46 @@ export function Layout({ children, current }: { children: ReactNode; current: st
         {children}
       </main>
     </div>
+  );
+}
+
+function TokenField() {
+  const [value, setValue] = useState(getToken());
+  const [saved, setSaved] = useState(false);
+  const queryClient = useQueryClient();
+  return (
+    <form
+      style={{ padding: "24px 20px 0" }}
+      onSubmit={(e) => {
+        e.preventDefault();
+        setToken(value.trim());
+        setSaved(true);
+        void queryClient.invalidateQueries();
+      }}
+    >
+      <label htmlFor="api-token" style={{ display: "block", fontSize: 11, color: "#9ca3af", marginBottom: 6 }}>
+        API token
+      </label>
+      <input
+        id="api-token"
+        type="password"
+        autoComplete="off"
+        value={value}
+        onChange={(e) => { setValue(e.target.value); setSaved(false); }}
+        style={{
+          width: "100%", padding: "6px 8px", fontSize: 12, borderRadius: 4,
+          border: "1px solid #374151", background: "#1f2937", color: "#f9fafb",
+        }}
+      />
+      <button
+        type="submit"
+        style={{
+          marginTop: 6, padding: "4px 10px", fontSize: 12, borderRadius: 4, cursor: "pointer",
+          border: "1px solid #374151", background: "#374151", color: "#f9fafb",
+        }}
+      >
+        {saved ? "Saved" : "Save"}
+      </button>
+    </form>
   );
 }

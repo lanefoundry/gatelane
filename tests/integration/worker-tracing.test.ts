@@ -224,6 +224,24 @@ describe("OTLP", () => {
     ]);
   });
 
+  it("maps GenAI tool-call arguments and result to tool input and output", () => {
+    const { observations } = mapOtlpTraces({
+      resourceSpans: [{ scopeSpans: [{ spans: [{
+        traceId, spanId: "2222222222222222", name: "execute_tool get_weather",
+        startTimeUnixNano: ns("2026-12-02T10:00:00.000Z"),
+        attributes: [
+          { key: "gen_ai.operation.name", value: { stringValue: "execute_tool" } },
+          { key: "gen_ai.tool.name", value: { stringValue: "get_weather" } },
+          { key: "gen_ai.tool.call.arguments", value: { stringValue: "{\"city\":\"Taipei\"}" } },
+          { key: "gen_ai.tool.call.result", value: { stringValue: "{\"temp\":21}" } },
+        ],
+      }] }] }],
+    });
+    expect(observations[0]).toMatchObject({ type: "tool", input: { city: "Taipei" }, output: { temp: 21 } });
+    expect(observations[0]!.metadata).toMatchObject({ "gen_ai.tool.name": "get_weather" });
+    expect(observations[0]!.metadata).not.toHaveProperty("gen_ai.tool.call.arguments");
+  });
+
   it("returns 415 for protobuf", async () => {
     const res = await call("POST", "/v1/otel/v1/traces", undefined, { "content-type": "application/x-protobuf" });
     expect(res.status).toBe(415);

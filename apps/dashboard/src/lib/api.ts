@@ -1,7 +1,24 @@
 const API_BASE = import.meta.env.VITE_API_URL ?? "http://localhost:8787";
 
+const TOKEN_KEY = "gatelane.token";
+
+/** API token: set in the sidebar (localStorage) or at build time via VITE_API_TOKEN. */
+export function getToken(): string {
+  return localStorage.getItem(TOKEN_KEY) ?? import.meta.env.VITE_API_TOKEN ?? "";
+}
+
+export function setToken(token: string): void {
+  if (token) localStorage.setItem(TOKEN_KEY, token);
+  else localStorage.removeItem(TOKEN_KEY);
+}
+
+function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  const token = getToken();
+  return token ? { Authorization: `Bearer ${token}`, ...extra } : extra;
+}
+
 async function fetchJson<T>(path: string): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`);
+  const res = await fetch(`${API_BASE}${path}`, { headers: authHeaders() });
   if (!res.ok) throw new Error(`API error: ${res.status} ${res.statusText}`);
   return res.json() as Promise<T>;
 }
@@ -52,7 +69,7 @@ export function getCanary(id: string) {
 }
 
 export async function advanceCanary(id: string): Promise<Record<string, unknown>> {
-  const res = await fetch(`${API_BASE}/v1/canaries/${id}/advance`, { method: "POST" });
+  const res = await fetch(`${API_BASE}/v1/canaries/${id}/advance`, { method: "POST", headers: authHeaders() });
   if (!res.ok) throw new Error(`API error: ${res.status} ${res.statusText}`);
   return res.json() as Promise<Record<string, unknown>>;
 }
@@ -60,9 +77,227 @@ export async function advanceCanary(id: string): Promise<Record<string, unknown>
 export async function rollbackCanaryApi(id: string, reason: string): Promise<Record<string, unknown>> {
   const res = await fetch(`${API_BASE}/v1/canaries/${id}/rollback`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ reason }),
   });
   if (!res.ok) throw new Error(`API error: ${res.status} ${res.statusText}`);
   return res.json() as Promise<Record<string, unknown>>;
 }
+
+// --- tracing ----------------------------------------------------------------
+
+export interface Usage { input: number | null; output: number | null; total?: number | null }
+
+export interface Score {
+  id: string;
+  traceId: string | null;
+  observationId: string | null;
+  sessionId: string | null;
+  name: string;
+  value: number | string | null;
+  dataType: "NUMERIC" | "CATEGORICAL" | "BOOLEAN";
+  source: "API" | "EVAL" | "ANNOTATION";
+  comment: string | null;
+  author: string | null;
+  timestamp: string;
+}
+
+export interface Observation {
+  id: string;
+  traceId: string;
+  parentObservationId: string | null;
+  type: string;
+  name: string | null;
+  startTime: string;
+  endTime: string | null;
+  latencyMs: number | null;
+  model: string | null;
+  modelParameters: unknown;
+  input: unknown;
+  output: unknown;
+  metadata: Record<string, unknown>;
+  level: "DEBUG" | "DEFAULT" | "WARNING" | "ERROR";
+  statusMessage: string | null;
+  usage: Usage;
+  costUsd: number | null;
+  promptName: string | null;
+  promptVersion: number | null;
+}
+
+export type ObservationNode = Observation & { children: ObservationNode[] };
+
+/** Fields shared by trace list rows and trace detail. */
+export interface TraceBase {
+  id: string;
+  name: string | null;
+  userId: string | null;
+  sessionId: string | null;
+  tags: string[];
+  environment: string;
+  timestamp: string;
+  input: unknown;
+  output: unknown;
+}
+
+export interface TraceSummary extends TraceBase {
+  observationCount: number;
+  errorCount: number;
+  usage: Usage;
+  costUsd: number | null;
+  latencyMs: number | null;
+  [key: string]: unknown;
+}
+
+export interface TraceDetail extends TraceBase {
+  metadata: Record<string, unknown>;
+  release: string | null;
+  version: string | null;
+  observations: Observation[];
+  tree: ObservationNode[];
+  scores: Score[];
+}
+
+export interface SessionSummary {
+  id: string;
+  traceCount: number;
+  firstAt: string;
+  lastAt: string;
+  userIds: string[];
+  [key: string]: unknown;
+}
+
+export interface MetricsRow {
+  date: string;
+  model: string;
+  count: number;
+  errorCount: number;
+  tokensIn: number;
+  tokensOut: number;
+  costUsd: number;
+  latencyMs: { avg: number | null; p50: number | null; p95: number | null };
+}
+
+function qs(params: Record<string, string | number | undefined>): string {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== "") q.set(k, String(v));
+  const s = q.toString();
+  return s ? `?${s}` : "";
+}
+
+export function getTraces(f: { userId?: string; sessionId?: string; name?: string; tag?: string; since?: string; limit?: number; offset?: number }) {
+  const { tag, ...rest } = f;
+  return fetchJson<{ traces: TraceSummary[] }>(`/v1/traces${qs({ ...rest, tags: tag })}`);
+}
+
+export function getTrace(id: string) {
+  return fetchJson<TraceDetail>(`/v1/traces/${encodeURIComponent(id)}`);
+}
+
+export function getSessions(f: { userId?: string; limit?: number; offset?: number } = {}) {
+  return fetchJson<{ sessions: SessionSummary[] }>(`/v1/sessions${qs(f)}`);
+}
+
+export function getSession(id: string) {
+  return fetchJson<{ id: string; traces: TraceDetail[]; scores: Score[] }>(`/v1/sessions/${encodeURIComponent(id)}`);
+}
+
+export function getScores(f: { traceId?: string; name?: string; source?: string; limit?: number } = {}) {
+  return fetchJson<{ scores: Score[] }>(`/v1/scores${qs(f)}`);
+}
+
+export async function createScore(body: {
+  traceId?: string;
+  observationId?: string;
+  sessionId?: string;
+  name: string;
+  value: number | string | boolean;
+  dataType?: Score["dataType"];
+  source?: Score["source"];
+  comment?: string;
+}): Promise<{ id: string }> {
+  const res = await fetch(`${API_BASE}/v1/scores`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(body),
+  });
+  const json = (await res.json()) as { id?: string; error?: string };
+  if (!res.ok) throw new Error(json.error ?? `API error: ${res.status}`);
+  return json as { id: string };
+}
+
+export function getDailyMetrics(f: { since?: string; until?: string } = {}) {
+  return fetchJson<{ rows: MetricsRow[] }>(`/v1/metrics/daily${qs(f)}`);
+}
+
+// --- evaluation loop (P3) ------------------------------------------------------
+
+async function sendJson<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    method,
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  const json = (text ? JSON.parse(text) : null) as T & { error?: string };
+  if (!res.ok) throw new Error(json?.error ?? `API error: ${res.status}`);
+  return json;
+}
+
+export interface EvalDataset { id: string; name: string; description: string; itemCount: number; updatedAt: string; [k: string]: unknown }
+export interface EvalDatasetItem {
+  id: string; input: unknown; expectedOutput: unknown; metadata: Record<string, unknown>;
+  sourceTraceId: string | null; sourceObservationId: string | null; status: "ACTIVE" | "ARCHIVED"; createdAt: string;
+  [k: string]: unknown;
+}
+
+export const getEvalDatasets = () => fetchJson<{ datasets: EvalDataset[] }>("/v1/eval-datasets");
+export const getEvalDataset = (name: string) =>
+  fetchJson<{ id: string; name: string; description: string; items: EvalDatasetItem[] }>(`/v1/eval-datasets/${encodeURIComponent(name)}`);
+export const createEvalDataset = (body: { name: string; description?: string }) => sendJson<{ id: string }>("POST", "/v1/eval-datasets", body);
+export const addEvalDatasetItem = (name: string, body: { input?: unknown; expectedOutput?: unknown; sourceTraceId?: string; sourceObservationId?: string }) =>
+  sendJson<{ id: string }>("POST", `/v1/eval-datasets/${encodeURIComponent(name)}/items`, body);
+export const setEvalDatasetItemStatus = (name: string, id: string, status: "ACTIVE" | "ARCHIVED") =>
+  sendJson<{ id: string }>("PATCH", `/v1/eval-datasets/${encodeURIComponent(name)}/items/${encodeURIComponent(id)}`, { status });
+export const freezeEvalDataset = (name: string) =>
+  sendJson<{ id: string; contentHash: string; itemCount: number; reused: boolean }>("POST", `/v1/eval-datasets/${encodeURIComponent(name)}/freeze`);
+
+export interface ScoreConfig {
+  id: string; name: string; dataType: Score["dataType"]; minValue: number | null; maxValue: number | null;
+  categories: string[] | null; description: string; archived: boolean; [k: string]: unknown;
+}
+export const getScoreConfigs = () => fetchJson<{ configs: ScoreConfig[] }>("/v1/score-configs");
+export const createScoreConfig = (body: { name: string; dataType: Score["dataType"]; minValue?: number; maxValue?: number; categories?: string[]; description?: string }) =>
+  sendJson<{ id: string }>("POST", "/v1/score-configs", body);
+
+export interface AnnotationQueue { id: string; name: string; description: string; pending: number; completed: number; [k: string]: unknown }
+export interface QueueItem { id: string; objectType: "TRACE" | "OBSERVATION" | "SESSION"; objectId: string; traceId: string | null; status: string; assignedTo: string | null }
+export const getQueues = () => fetchJson<{ queues: AnnotationQueue[] }>("/v1/annotation-queues");
+export const getQueue = (id: string) =>
+  fetchJson<{ id: string; name: string; description: string; scoreConfigs: ScoreConfig[] }>(`/v1/annotation-queues/${encodeURIComponent(id)}`);
+export const createQueue = (body: { name: string; description?: string; scoreConfigIds: string[] }) =>
+  sendJson<{ id: string }>("POST", "/v1/annotation-queues", body);
+export const enqueue = (id: string, items: Array<{ objectType: QueueItem["objectType"]; objectId: string }>) =>
+  sendJson<{ added: number }>("POST", `/v1/annotation-queues/${encodeURIComponent(id)}/items`, { items });
+export const claimNext = (id: string, user: string) =>
+  sendJson<{ item: QueueItem | null }>("POST", `/v1/annotation-queues/${encodeURIComponent(id)}/next`, { user });
+export const completeItem = (queueId: string, itemId: string, body: { author: string; scores: Array<{ configId: string; value: number | string | boolean; comment?: string }> }) =>
+  sendJson<{ scoreIds: string[] }>("POST", `/v1/annotation-queues/${encodeURIComponent(queueId)}/items/${encodeURIComponent(itemId)}/complete`, body);
+
+export interface Evaluator {
+  id: string; name: string; enabled: boolean; filter: { name?: string; tags?: string[]; environment?: string };
+  samplingRate: number; delaySeconds: number; prompt: string; scoreName: string; scoreDataType: Score["dataType"];
+  judgeModel: string | null; maxPerRun: number; completed: number; errors: number; [k: string]: unknown;
+}
+export interface EvaluatorJob { traceId: string; status: string; scoreId: string | null; error: string | null; createdAt: string; [k: string]: unknown }
+export const getEvaluators = () => fetchJson<{ evaluators: Evaluator[] }>("/v1/evaluators");
+export const createEvaluator = (body: Partial<Evaluator>) => sendJson<{ id: string }>("POST", "/v1/evaluators", body);
+export const updateEvaluator = (id: string, body: Partial<Evaluator>) => sendJson<{ id: string }>("PATCH", `/v1/evaluators/${encodeURIComponent(id)}`, body);
+export const runEvaluatorNow = (id: string, since?: string) =>
+  sendJson<{ scored: number; skipped: number; failed: number }>("POST", `/v1/evaluators/${encodeURIComponent(id)}/run`, since ? { since } : {});
+export const getEvaluatorJobs = (id: string) => fetchJson<{ jobs: EvaluatorJob[] }>(`/v1/evaluators/${encodeURIComponent(id)}/jobs`);
+
+export interface ModelPrice { id: string; modelPattern: string; inputPerMillion: number; outputPerMillion: number; startDate: string | null; [k: string]: unknown }
+export const getModelPrices = () => fetchJson<{ prices: ModelPrice[] }>("/v1/model-prices");
+export const createModelPrice = (body: { modelPattern: string; inputPerMillion: number; outputPerMillion: number; startDate?: string }) =>
+  sendJson<{ id: string }>("POST", "/v1/model-prices", body);
+export const deleteModelPrice = (id: string) => sendJson<null>("DELETE", `/v1/model-prices/${encodeURIComponent(id)}`);

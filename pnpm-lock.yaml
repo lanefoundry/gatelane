@@ -72,6 +72,9 @@ importers:
 
   apps/worker:
     dependencies:
+      '@lanefoundry/gatelane-engine':
+        specifier: workspace:*
+        version: link:../../packages/gatelane-engine
       hono:
         specifier: ^4.5.0
         version: 4.13.5

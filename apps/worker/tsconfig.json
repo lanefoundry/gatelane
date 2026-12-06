@@ -4,7 +4,12 @@
     "composite": true,
     "outDir": "dist",
     "rootDir": "src",
-    "types": ["@cloudflare/workers-types"]
+    "types": ["@cloudflare/workers-types"],
+    "paths": {
+      "@lanefoundry/gatelane-sdk/*": ["../../packages/gatelane-sdk/dist/*"],
+      "@lanefoundry/gatelane-engine/*": ["../../packages/gatelane-engine/dist/*"]
+    },
+    "skipLibCheck": true
   },
   "include": ["src"],
   "references": []

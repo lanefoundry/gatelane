@@ -206,6 +206,7 @@ const CONSUMED = new Set([
   "langfuse.observation.type", "gatelane.span_kind", "openinference.span.kind",
   "langfuse.observation.input", "langfuse.observation.output", "input.value", "output.value",
   "gen_ai.prompt", "gen_ai.completion", "gen_ai.input.messages", "gen_ai.output.messages",
+  "gen_ai.tool.call.arguments", "gen_ai.tool.call.result",
   "gen_ai.usage.input_tokens", "gen_ai.usage.prompt_tokens", "llm.token_count.prompt",
   "gen_ai.usage.output_tokens", "gen_ai.usage.completion_tokens", "llm.token_count.completion",
   "gen_ai.usage.cost", "langfuse.observation.cost",
@@ -272,10 +273,10 @@ export function mapOtlpTraces(body: OtlpTraceRequest): OtlpMapResult {
 
         const fromEvents = contentFromEvents(span.events);
         const input = maybeJson(
-          first(attrs, ["langfuse.observation.input", "input.value", "gen_ai.input.messages", "gen_ai.prompt"]),
+          first(attrs, ["langfuse.observation.input", "input.value", "gen_ai.input.messages", "gen_ai.tool.call.arguments", "gen_ai.prompt"]),
         ) ?? fromEvents.input;
         const output = maybeJson(
-          first(attrs, ["langfuse.observation.output", "output.value", "gen_ai.output.messages", "gen_ai.completion"]),
+          first(attrs, ["langfuse.observation.output", "output.value", "gen_ai.output.messages", "gen_ai.tool.call.result", "gen_ai.completion"]),
         ) ?? fromEvents.output;
 
         const statusCode = span.status?.code;
