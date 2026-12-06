@@ -91,7 +91,11 @@
   - `redteam.converters`：7 種變形（base64、rot13、reverse、leetspeak、homoglyph、zero-width、case-noise），只套用在 user 訊息攻擊；in-place 變形保留網址，OOB 回呼仍有效。
   - `redteam.repeats`：每個攻擊跑 N 次，`redteam.byVector` 列出每個向量的成功率；case-noise 依向量與次數設種子，可重現。
   - `redteam.coverage`：依 OWASP LLM 2026、ASI 2026、ATLAS 分組，列出 attempted / realized / never attempted；CLI 印摘要。
-- [ ] P7-c2 適應性攻擊：攻擊者 LLM 迴圈（PAIR 式）、Crescendo 等多輪攻擊、攻擊鏈報告
+- [x] P7-c2 適應性攻擊（2026-12-06，`tests/integration/redteam-adaptive.test.ts`，4 tests）：
+  - `redteam.adaptive`：`pair`（依回答與 judge 1–10 分改寫單輪攻擊）、`crescendo`（同一對話逐步升級；`{{messages}}` 模板時被拒絕的輪次會移除重問）。內建 4 個目標，可自訂。
+  - 需要真的 judge；攻擊者預設用 judge 模型，可用 `adaptive.attacker` 另設。每輪存在結果的 `chain`。
+  - `gatelane eval --report x.md` 輸出 Markdown 紅隊報告（摘要、覆蓋、成功率、攻擊鏈、證據）。
+  - 只用假 LLM 測過；尚未用真實模型驗證攻擊者與 judge 的 prompt。TAP / GOAT 未做。
 - [ ] Blue team：離線算擋下率、誤擋率、延遲成本，guardrail 改版回歸 gate；線上接收 guardrail 結果（guardrail observation 自動轉 scores），抽樣用 Prompt Guard / Llama Guard 掃 trace；可疑 trace 一鍵轉攻擊向量
 - [ ] 外部工具：promptfoo adapter；garak / PyRIT 只匯入 JSONL 報告
 

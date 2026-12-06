@@ -98,6 +98,18 @@ stamps it into every `package.json` and into the Python `pyproject.toml`.
     2026, OWASP ASI 2026 and MITRE ATLAS, with the OWASP items never
     attempted. Results carry `baseVectorId`, `converter`, `attempt` and
     `references`, also exported as trace metadata.
+- `gatelane eval` red team: adaptive attacks (`redteam.adaptive`).
+  - An attacker LLM works towards objectives over several turns, with
+    the judge scoring each answer 1–10: `pair` rewrites single-turn
+    attempts, `crescendo` escalates one conversation and backtracks
+    refused turns when the history is sent with `{{messages}}`.
+  - Four built-in objectives; custom ones may use `{{oob_url}}`.
+  - Needs a real judge; the attacker defaults to the judge's model.
+  - Each result keeps the whole attack chain (`chain`).
+- `target.request` accepts `"{{messages}}"`: the chat history plus the new
+  user message as `[{role, content}]`.
+- `gatelane eval --report <file>.md` writes a Markdown red-team report
+  (summary, coverage, success rates, attack chains, evidence).
 - D1 migrations `0003`–`0009`. Apply them before deploying this release.
 - `docs/research/competitive/` — competitive research on Langfuse,
   observability and eval tools, red team, guardrails and AI pentest.

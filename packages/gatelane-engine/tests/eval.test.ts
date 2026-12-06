@@ -145,7 +145,7 @@ describe("parseEvalConfig", () => {
         target: { url: "http://a", request: { q: "static" } },
         tests: [{ input: "a" }],
       },
-      /\{\{input\}\} placeholder/,
+      /\{\{input\}\} \(or \{\{messages\}\}\) placeholder/,
     ],
     [
       { target: { url: "http://a", request: { q: "{{input}}" } } },

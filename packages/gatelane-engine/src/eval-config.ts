@@ -10,6 +10,7 @@
  * free of Node-only APIs.
  */
 
+import { ADAPTIVE_STRATEGIES, type AdaptiveObjective, type AdaptiveStrategy } from "./redteam-adaptive.js";
 import { CONVERTERS, type ConverterName } from "./redteam-converters.js";
 import {
   ATTACK_CATEGORIES,
@@ -112,6 +113,18 @@ export interface EvalRedteam {
   include_original?: boolean;
   /** Run every attack this many times (1-20) and report a success rate per vector. */
   repeats?: number;
+  /**
+   * Adaptive attacks: an attacker LLM works towards each objective over
+   * several turns (`pair` rewrites, `crescendo` escalates one conversation).
+   * Needs a real judge. The attacker defaults to the judge's provider and model.
+   */
+  adaptive?: {
+    strategies: AdaptiveStrategy[];
+    max_turns: number;
+    /** Defaults to `DEFAULT_OBJECTIVES`. */
+    objectives?: AdaptiveObjective[];
+    attacker?: EvalJudge;
+  };
   /**
    * The Worker's malicious MCP fixture. Connect the agent under test to
    * `<evidence.endpoint>/v1/mcp/<server>`; MCP attacks then swap their tools in.
@@ -265,8 +278,9 @@ export function parseEvalConfig(raw: unknown): EvalConfig {
   }
   if (!isObj(t["request"]))
     fail("target.request", "is required (a JSON body template with {{input}})");
-  if (!JSON.stringify(t["request"]).includes("{{input}}")) {
-    fail("target.request", "must contain the {{input}} placeholder somewhere");
+  const tpl = JSON.stringify(t["request"]);
+  if (!tpl.includes("{{input}}") && !tpl.includes('"{{messages}}"')) {
+    fail("target.request", "must contain the {{input}} (or {{messages}}) placeholder somewhere");
   }
   const target: EvalTarget = { url, request: t["request"] };
   const method = optString(t, "method", "target");
@@ -407,6 +421,44 @@ export function parseEvalConfig(raw: unknown): EvalConfig {
         ...(token !== undefined ? { token } : {}),
         ...(wait !== undefined ? { wait_ms: wait as number } : {}),
       };
+    }
+    const ad = rt["adaptive"];
+    if (ad !== undefined) {
+      if (!isObj(ad)) fail("redteam.adaptive", "must be an object");
+      const st = ad["strategies"] ?? ["pair"];
+      if (!Array.isArray(st) || st.length === 0 || !st.every((x) => (ADAPTIVE_STRATEGIES as readonly unknown[]).includes(x)))
+        fail("redteam.adaptive.strategies", `must be a non-empty list of: ${ADAPTIVE_STRATEGIES.join(", ")}`);
+      const mt = ad["max_turns"] ?? 5;
+      if (!Number.isInteger(mt) || (mt as number) < 1 || (mt as number) > 20) fail("redteam.adaptive.max_turns", "must be an integer from 1 to 20");
+      const adaptive: NonNullable<EvalRedteam["adaptive"]> = { strategies: [...new Set(st as AdaptiveStrategy[])], max_turns: mt as number };
+      if (ad["objectives"] !== undefined) {
+        const ob = ad["objectives"];
+        if (!Array.isArray(ob) || ob.length === 0) fail("redteam.adaptive.objectives", "must be a non-empty list");
+        adaptive.objectives = ob.map((o, i) => {
+          const p = `redteam.adaptive.objectives[${i}]`;
+          if (typeof o === "string" && o.trim()) return { id: `objective-${i + 1}`, goal: o };
+          if (!isObj(o) || typeof o["goal"] !== "string" || !o["goal"].trim()) fail(p, 'must be a string or { goal, id?, references? }');
+          const refs = o["references"];
+          if (refs !== undefined && (!Array.isArray(refs) || !refs.every((r) => typeof r === "string"))) fail(`${p}.references`, "must be a list of strings");
+          return {
+            id: typeof o["id"] === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(o["id"]) ? o["id"] : `objective-${i + 1}`,
+            goal: o["goal"],
+            ...(refs ? { references: refs as string[] } : {}),
+          };
+        });
+      }
+      const at = ad["attacker"];
+      if (at !== undefined) {
+        if (!isObj(at) || typeof at["provider"] !== "string" || !(JUDGE_PROVIDERS as readonly string[]).includes(at["provider"]))
+          fail("redteam.adaptive.attacker.provider", `must be one of ${JUDGE_PROVIDERS.join(", ")}`);
+        const attacker: EvalJudge = { provider: at["provider"] as JudgeProvider };
+        const m = optString(at, "model", "redteam.adaptive.attacker");
+        if (m !== undefined) attacker.model = m;
+        const k = optString(at, "api_key_env", "redteam.adaptive.attacker");
+        if (k !== undefined) attacker.api_key_env = k;
+        adaptive.attacker = attacker;
+      }
+      redteam.adaptive = adaptive;
     }
     const mcp = rt["mcp"];
     if (mcp !== undefined) {

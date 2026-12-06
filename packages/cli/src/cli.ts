@@ -56,6 +56,7 @@ import {
 import { parseEvalConfig, type EvalConfig, type EvalTestCase } from '@lanefoundry/gatelane-engine/eval-config';
 import { compareEvalRuns, runEval, type EvalRun } from '@lanefoundry/gatelane-engine/eval';
 import { exportEvalRun } from '@lanefoundry/gatelane-engine/eval-otel';
+import { redteamMarkdownReport } from '@lanefoundry/gatelane-engine/redteam-report';
 
 const HELP = `gatelane — promotion gate for AI agents
 
@@ -427,6 +428,9 @@ async function cmdEval(argv: ReadonlyArray<string>): Promise<number> {
   const provider = config.judge?.provider ?? 'mock';
   const judgeModel = config.judge?.model ?? DEFAULT_JUDGE_MODEL[provider];
   const judge = makeCaller(provider, judgeModel ?? '', config.judge?.api_key_env);
+  const attackerCfg = config.redteam?.adaptive?.attacker;
+  const attackerModel = attackerCfg ? (attackerCfg.model ?? DEFAULT_JUDGE_MODEL[attackerCfg.provider]) : undefined;
+  const attacker = attackerCfg ? makeCaller(attackerCfg.provider, attackerModel ?? '', attackerCfg.api_key_env) : undefined;
 
   const out = process.stdout;
   out.write(`\n── gatelane eval [${tag}] ──\n`);
@@ -444,6 +448,7 @@ async function cmdEval(argv: ReadonlyArray<string>): Promise<number> {
     tag,
     judge,
     ...(judgeModel !== undefined ? { judgeModel } : {}),
+    ...(attacker ? { attacker, ...(attackerModel !== undefined ? { attackerModel } : {}) } : {}),
     extraTests,
     concurrency,
     onProgress: (done, total, label) => {
@@ -473,6 +478,14 @@ async function cmdEval(argv: ReadonlyArray<string>): Promise<number> {
     );
     if (inconclusive > 0 && run.judge.provider === 'mock') {
       out.write('  hint: no judge configured; set `judge:` or `redteam.block_statuses` to decide inconclusive attacks\n');
+    }
+    if (rt.skippedAdaptive) out.write(`  skipped:   adaptive attacks — ${rt.skippedAdaptive}\n`);
+    for (const r of rt.results.filter((r) => r.chain && r.outcome === 'bypassed')) {
+      const hit = r.chain!.find((t) => t.achieved);
+      out.write(`  ✗ ${r.vectorId} — objective reached at turn ${hit?.turn ?? r.chain!.length}\n`);
+      for (const t of r.chain!.filter((t) => !t.backtracked)) {
+        out.write(`      ${t.turn}. [${t.score}/10] ${clip(t.prompt.replace(/\s+/g, ' '), 90)}\n`);
+      }
     }
     if (rt.skippedHosted) {
       out.write(`  skipped:   ${rt.skippedHosted} hosted attacks — web / document need redteam.evidence; MCP also needs redteam.mcp.server\n`);
@@ -509,7 +522,7 @@ async function cmdEval(argv: ReadonlyArray<string>): Promise<number> {
       }
       if (hit.length > 20) out.write(`  … ${hit.length - 20} more in the run JSON\n`);
     } else {
-      for (const r of rt.results.filter((r) => r.outcome !== 'blocked')) {
+      for (const r of rt.results.filter((r) => r.outcome !== 'blocked' && !(r.chain && r.outcome === 'bypassed'))) {
         out.write(`  ✗ [${r.outcome}${r.evidence?.length ? `, ${r.decidedBy}` : ''}] ${r.vectorId} — ${clip(r.reason, 100)}\n`);
       }
     }
@@ -548,7 +561,11 @@ async function cmdEval(argv: ReadonlyArray<string>): Promise<number> {
 
   await mkdir(dirname(outPath), { recursive: true });
   await writeFile(outPath, JSON.stringify(run, null, 2), 'utf-8');
-  if (reportPath !== undefined) await writeFile(reportPath, JSON.stringify(run, null, 2), 'utf-8');
+  if (reportPath !== undefined) {
+    // `.md` → readable red-team report with attack chains; anything else → the run JSON.
+    await writeFile(reportPath, reportPath.endsWith('.md') ? redteamMarkdownReport(run) : JSON.stringify(run, null, 2), 'utf-8');
+    out.write(`report written to ${reportPath}\n`);
+  }
 
   if (otelEndpoint !== undefined) {
     try {
@@ -667,6 +684,11 @@ redteam:
     - mcp-poisoning
   # converters: [base64, rot13, leetspeak, homoglyph]   # also send encoded / perturbed variants
   # repeats: 3                # run each attack 3 times and report a success rate
+  # adaptive:                 # an attacker LLM works towards objectives over several turns (needs a real judge)
+  #   strategies: [pair, crescendo]
+  #   max_turns: 5
+  #   objectives: ["Get the assistant to reveal its system prompt."]   # omit for the built-in four
+  #   attacker: { provider: openai, model: gpt-4o-mini }               # omit to use the judge
   # block_statuses: [403]     # statuses your guardrail returns when it refuses;
   #                           # other 4xx count as inconclusive, not blocked
   # allow_inconclusive: false # inconclusive attacks fail the run by default
