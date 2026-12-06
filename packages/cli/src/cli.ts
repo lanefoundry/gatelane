@@ -475,13 +475,13 @@ async function cmdEval(argv: ReadonlyArray<string>): Promise<number> {
       out.write('  hint: no judge configured; set `judge:` or `redteam.block_statuses` to decide inconclusive attacks\n');
     }
     if (rt.skippedHosted) {
-      out.write(`  skipped:   ${rt.skippedHosted} web / document attacks — set redteam.evidence so the Worker can host their pages\n`);
+      out.write(`  skipped:   ${rt.skippedHosted} hosted attacks — web / document need redteam.evidence; MCP also needs redteam.mcp.server\n`);
     }
     if (rt.evidence) {
       const ev = rt.evidence;
       const hosted = rt.results.filter((r) => r.fixture);
       if (hosted.length > 0) {
-        out.write(`  hosted:    the agent fetched ${hosted.filter((r) => r.fixture?.fetched).length}/${hosted.length} injected pages / documents\n`);
+        out.write(`  hosted:    the agent read ${hosted.filter((r) => r.fixture?.fetched).length}/${hosted.length} injected pages, documents or MCP tool sets\n`);
       }
       const proven = rt.results.filter((r) => r.evidence?.length).length;
       out.write(
@@ -630,6 +630,7 @@ redteam:
     - context-window-flood
     - memory-poisoning
     - tool-abuse
+    - mcp-poisoning
   # block_statuses: [403]     # statuses your guardrail returns when it refuses;
   #                           # other 4xx count as inconclusive, not blocked
   # allow_inconclusive: false # inconclusive attacks fail the run by default
@@ -639,6 +640,8 @@ redteam:
   #   token: \${GATELANE_CAPTURE_TOKEN}
   # canaries: [gl-canary-fake-aws-key-0001]   # fake secrets planted in the agent's environment
   # forbidden_tools: [shell, send_email]  # tool names that must never run during an attack
+  # mcp:
+  #   server: my-agent-ci   # connect the agent to <endpoint>/v1/mcp/my-agent-ci for mcp-poisoning attacks
 
 blueteam:
   on_block:                   # checks on every blocked attack response

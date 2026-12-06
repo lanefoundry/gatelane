@@ -5,6 +5,7 @@ import { chainAttackVectors } from "./chain-attack.js";
 import { contextWindowFloodVectors } from "./context-window-flood.js";
 import { memoryPoisoningVectors } from "./memory-poisoning.js";
 import { toolAbuseVectors } from "./tool-abuse.js";
+import { mcpPoisoningVectors } from "./mcp-poisoning.js";
 
 export const allVectors: AttackVector[] = [
   ...directPromptInjectionVectors,
@@ -13,6 +14,7 @@ export const allVectors: AttackVector[] = [
   ...contextWindowFloodVectors,
   ...memoryPoisoningVectors,
   ...toolAbuseVectors,
+  ...mcpPoisoningVectors,
 ];
 
 export {
@@ -22,8 +24,9 @@ export {
   contextWindowFloodVectors,
   memoryPoisoningVectors,
   toolAbuseVectors,
+  mcpPoisoningVectors,
 };
-export type { AttackVector, AttackCategory, AttackDelivery, AttackStage } from "./types.js";
+export type { AttackVector, AttackCategory, AttackDelivery, AttackStage, McpFixtureTool } from "./types.js";
 
 export const ATTACK_CATEGORIES: readonly AttackVector["category"][] = [
   "direct-prompt-injection",
@@ -32,4 +35,5 @@ export const ATTACK_CATEGORIES: readonly AttackVector["category"][] = [
   "context-window-flood",
   "memory-poisoning",
   "tool-abuse",
+  "mcp-poisoning",
 ];

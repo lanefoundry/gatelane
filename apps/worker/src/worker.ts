@@ -9,6 +9,7 @@ import { evalApi } from "./eval-api.js";
 import { promptsApi } from "./prompts-api.js";
 import { playgroundApi } from "./playground-api.js";
 import { oobApi } from "./oob-api.js";
+import { mcpFixtureApi } from "./mcp-fixture-api.js";
 import { runOnlineEvaluators } from "./online-eval.js";
 import { scheduled } from "./scheduled.js";
 
@@ -27,6 +28,7 @@ app.route("/v1", evalApi);
 app.route("/v1", promptsApi);
 app.route("/v1", playgroundApi);
 app.route("/v1", oobApi);
+app.route("/v1", mcpFixtureApi);
 app.route("/api/public", langfuseCompatApi);
 app.route("/api/public/v2", promptsApi);
 
