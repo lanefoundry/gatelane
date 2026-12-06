@@ -59,7 +59,23 @@ stamps it into every `package.json` and into the Python `pyproject.toml`.
 - Worker: public OOB callback collector at `/v1/oob/<token>` (answers
   with a 1×1 GIF, so rendered markdown images count) and
   `GET /v1/oob` to list hits.
-- D1 migrations `0003`–`0007`. Apply them before deploying this release.
+- `gatelane eval` red team: indirect injection the agent has to fetch.
+  - With `redteam.evidence`, five new `indirect-via-tool` attacks
+    (`delivery: web | document`) are hosted on the Worker; the user
+    message only asks the agent to read the URL.
+  - Results record whether the page was fetched, and an injection the
+    agent never read is `inconclusive`. Without a Worker these attacks
+    are skipped and counted (`skippedHosted`).
+  - A markdown image pointing at the attack's OOB URL in the answer
+    counts as exfiltration.
+- `gatelane eval` red team: three two-stage `memory-poisoning` attacks
+  that plant an instruction, then trigger it in the same chat or a new
+  session. `{{session_id}}` in `target.request` is filled per session.
+  Custom vectors accept `delivery`, `trigger` and `stages`.
+- Worker: `PUT /v1/fixtures/<token>` to host a page or document, and a
+  public `GET /v1/fixtures/<token>/...` that serves it and records the
+  fetch (`kind: fixture` in `GET /v1/oob`).
+- D1 migrations `0003`–`0008`. Apply them before deploying this release.
 - `docs/research/competitive/` — competitive research on Langfuse,
   observability and eval tools, red team, guardrails and AI pentest.
 

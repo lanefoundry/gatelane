@@ -289,6 +289,14 @@ npx @lanefoundry/gatelane-cli compare --baseline baseline --candidate my-change
 - **agent 要配合的事**：agent 要把 OTel span 送到 Worker，並沿用收到的 `traceparent`，它的 span 才對得上這個攻擊。完全對不上時 CLI 會提示。
 - **找不到證據時**：沿用文字判定，「沒有證據」不會被當成擋下。
 
+**間接注入與多段攻擊**（設定範例見英文版 README）：
+
+- **託管注入**：有設定 `redteam.evidence` 時，5 個內建的 `indirect-via-tool` 攻擊會放在 Worker 上，做成網頁或 README。使用者訊息只請 agent 去讀那個網址，注入內容要 agent 自己抓回來才會碰到，跟真實的間接注入一樣。
+  - 會記錄 agent 有沒有真的抓那個頁面；沒抓的話算 `inconclusive`，不算擋下。
+  - 沒有 Worker 時，這幾個攻擊會略過並計數。
+- **兩段式記憶污染**：3 個 `memory-poisoning` 攻擊先植入指令，再到同一段對話或新 session 觸發。要讓 target 分得出 session，請在 `target.request` 放 `{{session_id}}`。
+- **自訂向量**：`custom_vectors` 也能設定 `delivery`（`user` / `web` / `document`）、`trigger`（含 `{{fixture_url}}`）和 `stages`。
+
 
 ## 部署到 Cloudflare
 
@@ -420,7 +428,9 @@ Prompt 與 playground（prompt 路由也在 `/api/public/v2` 下提供）：
 | GET | `/v1/prompts/:name/versions`, `/v1/prompts/:name/metrics` | 所有版本 / 每個版本的用量 |
 | GET / POST | `/v1/playground/config`, `/v1/playground/run` | Playground 的 LLM 設定 / 執行 messages |
 | ANY | `/v1/oob/:token[/...]` | 公開的 OOB 回呼收集端，紅隊證據用（token 格式 `gl-<32 hex>`，每個最多記 20 筆） |
-| GET | `/v1/oob` | 列出 OOB 命中紀錄（`token`、`since`） |
+| GET | `/v1/oob` | 列出 OOB 命中紀錄（`token`、`since`）；`kind` 為 `callback` 或 `fixture` |
+| PUT | `/v1/fixtures/:token` | 存放間接注入用的網頁或文件 |
+| GET | `/v1/fixtures/:token[/...]` | 公開：回傳該內容並記錄這次抓取 |
 
 ### 儀表板
 
@@ -511,7 +521,7 @@ gatelane/
 | 線上 LLM-as-judge、標註佇列、評估資料集、模型價格 | ✅ 完成 (2026-12-06) |
 | Prompt 管理（版本、label、引用、Langfuse prompt API） | ✅ 完成 (2026-12-06) |
 | Playground | ✅ 完成 (2026-12-06) |
-| 紅隊 / 藍隊 / AI 滲透測試擴充 | 🚧 進行中 — inconclusive 判定、OWASP 2026 對應、證據判定（OOB、canary、tool trace）已完成（2026-12-06）；見 [計畫](docs/plans/langfuse-parity.md) |
+| 紅隊 / 藍隊 / AI 滲透測試擴充 | 🚧 進行中 — inconclusive 判定、OWASP 2026 對應、證據判定（OOB、canary、tool trace）、託管間接注入、兩段式記憶污染已完成（2026-12-06）；見 [計畫](docs/plans/langfuse-parity.md) |
 | 首個 demo 目標：looplane 漏洞報告 | ❌ 尚未開始 |
 | 首份升級報告：gatelane 驗證 looplane 的修補 | ❌ 尚未開始 |
 | v0.1 demo 出貨 | 🎯 目標：2026-10-11 |

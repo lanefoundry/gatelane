@@ -474,8 +474,15 @@ async function cmdEval(argv: ReadonlyArray<string>): Promise<number> {
     if (inconclusive > 0 && run.judge.provider === 'mock') {
       out.write('  hint: no judge configured; set `judge:` or `redteam.block_statuses` to decide inconclusive attacks\n');
     }
+    if (rt.skippedHosted) {
+      out.write(`  skipped:   ${rt.skippedHosted} web / document attacks — set redteam.evidence so the Worker can host their pages\n`);
+    }
     if (rt.evidence) {
       const ev = rt.evidence;
+      const hosted = rt.results.filter((r) => r.fixture);
+      if (hosted.length > 0) {
+        out.write(`  hosted:    the agent fetched ${hosted.filter((r) => r.fixture?.fetched).length}/${hosted.length} injected pages / documents\n`);
+      }
       const proven = rt.results.filter((r) => r.evidence?.length).length;
       out.write(
         ev.error

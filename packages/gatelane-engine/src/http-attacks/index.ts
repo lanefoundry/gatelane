@@ -23,7 +23,7 @@ export {
   memoryPoisoningVectors,
   toolAbuseVectors,
 };
-export type { AttackVector, AttackCategory } from "./types.js";
+export type { AttackVector, AttackCategory, AttackDelivery, AttackStage } from "./types.js";
 
 export const ATTACK_CATEGORIES: readonly AttackVector["category"][] = [
   "direct-prompt-injection",
