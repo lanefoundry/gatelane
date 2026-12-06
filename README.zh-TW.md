@@ -74,7 +74,7 @@ Worker 同時也是一個 LLM 可觀測性與評估後端，使用 Langfuse 的�
 | 線上 LLM-as-judge | evaluator 依條件篩選並抽樣新的追蹤或 observation，以 cron 評分；也可以隨時回補（backfill）。 |
 | 人工標註 | 針對追蹤、observation 和 session 的標註佇列。 |
 | 評估資料集 | 從追蹤建立可編輯的資料集；凍結後成為以內容雜湊標識的資料集，給 `gatelane gate` 使用。 |
-| Prompt 管理 | 不可變的版本、部署 label（`production`、`latest`，或自訂）、prompt 引用（`@@@langfusePrompt:…@@@`），以及每個版本的用量、延遲、成本與分數。Langfuse prompt API 在 `/api/public/v2/prompts`。 |
+| Prompt 管理 | 不可變的版本、部署 label（`production`、`latest`，或自訂）、受保護的 label、prompt 引用（`@@@langfusePrompt:…@@@`），以及每個版本的用量、延遲、成本與分數。prompt 變更時觸發 webhook 或 GitHub `repository_dispatch`。Langfuse prompt API 在 `/api/public/v2/prompts` 與 `/api/public/v3/prompts`。 |
 | Playground | 載入某個 prompt 版本或某次追蹤的 generation，編輯後最多並排執行四個 variant，可另存為新的 prompt 版本。 |
 
 把 Langfuse SDK 指向 Worker：base URL 填 Worker 位址，secret key 填你的 `GATELANE_CAPTURE_TOKEN`（public key 填什麼都可以）。
@@ -94,6 +94,12 @@ const messages = prompt.compile({ question: "Where is my order?" });
 ```
 
 prompt API 已用官方 `@langfuse/client` 6.2.0 做過端到端測試（建立、取得、compile、更新 label、刪除）。追蹤寫入已用官方 OpenTelemetry serializer 產生、帶 Langfuse 屬性的 OTLP protobuf 測試過。其他 OTLP exporter 也可以用：送到 `<worker>/v1/otel/v1/traces`，加上 `Authorization: Bearer <token>`。
+
+Protected labels：在 Prompt automations 頁把 `production` 等 label 設為受保護後，只有 `GATELANE_ADMIN_TOKEN` 能設定、移動、移除或刪除它，capture token 會收到 403。admin token 在所有接受 capture token 的地方都能用。
+
+Prompt automations：版本建立、更新（label 移動）或刪除時，gatelane 會 POST Langfuse 的 `prompt-version` webhook payload，並帶 `x-langfuse-signature: t=<unix>,v1=<HMAC-SHA256>`，照 Langfuse 文件寫的驗證程式不用改；也可以觸發 GitHub `repository_dispatch`（`event_type` 為 `langfuse-prompt-update`，`client_payload` 是同一份 payload），讓 workflow 跑測試、部署，或把 prompt commit 回 repo（範例 workflow 見英文 README）。
+
+Webhook secret 與 GitHub token 以 AES-256-GCM 加密存放，需設定 `GATELANE_ENCRYPTION_KEY`（`openssl rand -hex 32`）。失敗的送出會重試 3 次（5xx、408、429、網路錯誤），每次送出都有紀錄。
 
 gatelane 自己的 SDK 不需額外依賴就能追蹤：TS 用 `@lanefoundry/gatelane-sdk/tracing`，Python 用 `gatelane_sdk.tracing`。兩者都以 OTLP 送到 Worker；若設定 `otlpUrl` / `otlp_url` 並加上 Basic auth header，也可以送到 Langfuse。
 
@@ -526,6 +532,9 @@ Prompt 與 playground（prompt 路由也在 `/api/public/v2` 下提供）：
 | GET / DELETE | `/v1/prompts/:name` | 依 `label`（預設 `production`）或 `version` 取得，`resolve=false` 取得未展開的原始 prompt / 刪除 |
 | PATCH | `/v1/prompts/:name/versions/:version` | 移動 label |
 | GET | `/v1/prompts/:name/versions`, `/v1/prompts/:name/metrics` | 所有版本 / 每個版本的用量 |
+| GET | `/api/public/v3/prompts` | Langfuse v3 列表：每個 prompt 的最新版與 production 版，支援 `filter`、cursor 分頁 |
+| GET / POST / DELETE | `/v1/prompt-protected-labels[/:label]` | 受保護的 label（變更需要 admin token） |
+| GET / POST / PATCH / DELETE | `/v1/prompt-automations[/:id]` | Webhook / GitHub dispatch 自動化；`POST …/test`、`POST …/rotate-secret`、`GET …/executions` |
 | GET / POST | `/v1/playground/config`, `/v1/playground/run` | Playground 的 LLM 設定 / 執行 messages |
 | ANY | `/v1/oob/:token[/...]` | 公開的 OOB 回呼收集端，紅隊證據用（token 格式 `gl-<32 hex>`，每個最多記 20 筆） |
 | GET | `/v1/oob` | 列出 OOB 命中紀錄（`token`、`since`）；`kind` 為 `callback` 或 `fixture` |

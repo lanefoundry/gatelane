@@ -72,11 +72,20 @@ export function tokenFromAuthHeader(header: string | undefined): string | undefi
 export const requireToken: MiddlewareHandler<{ Bindings: Env }> = async (c, next) => {
   const expected = c.env.GATELANE_CAPTURE_TOKEN;
   const got = tokenFromAuthHeader(c.req.header("Authorization"));
-  if (!expected || !got || !safeEqual(got, expected)) {
-    return c.json({ error: "unauthorized" }, 401);
-  }
+  const ok = !!got && ((!!expected && safeEqual(got, expected)) || isAdminToken(c.env, got));
+  if (!ok) return c.json({ error: "unauthorized" }, 401);
   await next();
 };
+
+function isAdminToken(env: Env, got: string | undefined): boolean {
+  const admin = env.GATELANE_ADMIN_TOKEN;
+  return !!admin && !!got && safeEqual(got, admin);
+}
+
+/** True when the request carries GATELANE_ADMIN_TOKEN (Bearer, or the Basic auth secret). */
+export function isAdminRequest(env: Env, authorization: string | undefined): boolean {
+  return isAdminToken(env, tokenFromAuthHeader(authorization));
+}
 
 for (const path of ["/ingestion", "/otel/*", "/traces", "/traces/*", "/sessions", "/sessions/*", "/scores", "/metrics/*"]) {
   tracingApi.use(path, requireToken);

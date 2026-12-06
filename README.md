@@ -74,7 +74,7 @@ The Worker also runs an LLM observability and eval backend that speaks Langfuse'
 | Online LLM-as-judge | Evaluators filter and sample new traces or observations and score them on a cron; backfill on demand. |
 | Human annotation | Annotation queues over traces, observations and sessions. |
 | Eval datasets | Editable datasets built from traces; freeze one into a content-hashed dataset for `gatelane gate`. |
-| Prompt management | Immutable versions, deployment labels (`production`, `latest`, your own), prompt references (`@@@langfusePrompt:…@@@`), per-version usage, latency, cost and scores. Langfuse prompt API at `/api/public/v2/prompts`. |
+| Prompt management | Immutable versions, deployment labels (`production`, `latest`, your own), protected labels, prompt references (`@@@langfusePrompt:…@@@`), per-version usage, latency, cost and scores. Webhooks and GitHub `repository_dispatch` on prompt changes. Langfuse prompt API at `/api/public/v2/prompts` and `/api/public/v3/prompts`. |
 | Playground | Load a prompt version or a traced generation, edit, run up to four variants side by side, save as a new prompt version. |
 
 Point a Langfuse SDK at the Worker: the base URL is the Worker, the secret key is your `GATELANE_CAPTURE_TOKEN` (any public key works).
@@ -94,6 +94,35 @@ const messages = prompt.compile({ question: "Where is my order?" });
 ```
 
 The prompt API is tested end to end with the official `@langfuse/client` 6.2.0 (create, get, compile, update labels, delete). Trace ingestion is tested with OTLP protobuf from the official OpenTelemetry serializer carrying Langfuse attributes. Any other OTLP exporter works too: send to `<worker>/v1/otel/v1/traces` with `Authorization: Bearer <token>`.
+
+Protected labels: list a label such as `production` under Prompt automations and only `GATELANE_ADMIN_TOKEN` can set, move, remove or delete it; the capture token gets 403. The admin token works wherever the capture token does.
+
+Prompt automations: when a version is created, updated (labels moved) or deleted, gatelane POSTs Langfuse's `prompt-version` webhook payload with `x-langfuse-signature: t=<unix>,v1=<HMAC-SHA256>`, so receivers written for Langfuse verify it unchanged, or triggers a GitHub `repository_dispatch` (`event_type` `langfuse-prompt-update`, the same payload as `client_payload`). A workflow can then run tests, deploy, or commit the prompt to the repository:
+
+```yaml
+on:
+  repository_dispatch:
+    types: [langfuse-prompt-update]
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      # Pass the payload through env, never inline ${{ }} in the script: prompt text is untrusted.
+      - env:
+          PROMPT: ${{ toJson(github.event.client_payload.prompt) }}
+          NAME: ${{ github.event.client_payload.prompt.name }}
+          VERSION: ${{ github.event.client_payload.prompt.version }}
+        run: |
+          case "$NAME" in *..*|/*) echo "bad prompt name"; exit 1;; esac
+          mkdir -p "prompts/$(dirname "$NAME")"
+          printf '%s\n' "$PROMPT" > "prompts/$NAME.json"
+          git config user.name gatelane-bot && git config user.email bot@users.noreply.github.com
+          git add prompts && git commit -m "prompt $NAME v$VERSION" && git push || true
+```
+
+Webhook secrets and GitHub tokens are stored with AES-256-GCM: set `GATELANE_ENCRYPTION_KEY` (`openssl rand -hex 32`). Failed deliveries retry 3 times (5xx, 408, 429, network errors) and every delivery is logged.
 
 gatelane's own SDKs trace without extra dependencies. In TS, import from `@lanefoundry/gatelane-sdk/tracing`; in Python, from `gatelane_sdk.tracing`. Both send OTLP to the Worker, or, with `otlpUrl` / `otlp_url` and a Basic auth header, to Langfuse.
 
@@ -568,6 +597,9 @@ Prompts and playground (the prompt routes are also served at `/api/public/v2`):
 | GET / DELETE | `/v1/prompts/:name` | Get by `label` (default `production`) or `version`, `resolve=false` for the raw prompt / delete |
 | PATCH | `/v1/prompts/:name/versions/:version` | Move labels |
 | GET | `/v1/prompts/:name/versions`, `/v1/prompts/:name/metrics` | All versions / usage per version |
+| GET | `/api/public/v3/prompts` | Langfuse v3 list: latest and production version per prompt, `filter`, cursor pagination |
+| GET / POST / DELETE | `/v1/prompt-protected-labels[/:label]` | Protected labels (changes need the admin token) |
+| GET / POST / PATCH / DELETE | `/v1/prompt-automations[/:id]` | Webhook / GitHub dispatch automations; `POST …/test`, `POST …/rotate-secret`, `GET …/executions` |
 | GET / POST | `/v1/playground/config`, `/v1/playground/run` | Playground LLM settings / run messages |
 | ANY | `/v1/oob/:token[/...]` | Public OOB callback collector for red-team evidence (tokens `gl-<32 hex>`, 20 hits each) |
 | GET | `/v1/oob` | List OOB hits (`token`, `since`); `kind` is `callback` or `fixture` |

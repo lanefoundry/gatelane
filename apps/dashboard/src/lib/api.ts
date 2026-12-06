@@ -357,3 +357,32 @@ export const runPlayground = (body: {
   messages: PlaygroundMessage[]; variables?: Record<string, string>; placeholders?: Record<string, unknown>;
   model?: string; temperature?: number; maxTokens?: number;
 }) => sendJson<PlaygroundResult>("POST", "/v1/playground/run", body);
+
+// --- prompt automations & protected labels ---------------------------------------
+
+export interface PromptAutomation {
+  id: string;
+  name: string;
+  events: ("created" | "updated" | "deleted")[];
+  promptNames: string[] | null;
+  enabled: boolean;
+  action: { type: "webhook" | "github-dispatch"; url: string; eventType?: string; secretPreview?: string | null; tokenPreview?: string | null };
+  lastExecution: { status: string; httpStatus: number | null; error: string | null; createdAt: string } | null;
+  [k: string]: unknown;
+}
+export interface PromptAutomationExecution { id: string; action: string; promptName: string; promptVersion: number; status: string; httpStatus: number | null; attempts: number; error: string | null; createdAt: string; [k: string]: unknown }
+export const getPromptAutomations = () => fetchJson<{ automations: PromptAutomation[] }>("/v1/prompt-automations");
+export const createPromptAutomation = (body: { name: string; events: string[]; promptNames?: string[]; action: Record<string, unknown> }) =>
+  sendJson<PromptAutomation & { secret?: string }>("POST", "/v1/prompt-automations", body);
+export const updatePromptAutomation = (id: string, body: { enabled?: boolean }) =>
+  sendJson<PromptAutomation>("PATCH", `/v1/prompt-automations/${encodeURIComponent(id)}`, body);
+export const deletePromptAutomation = (id: string) => sendJson<null>("DELETE", `/v1/prompt-automations/${encodeURIComponent(id)}`);
+export const testPromptAutomation = (id: string) =>
+  sendJson<{ status: string; httpStatus: number | null; error: string | null }>("POST", `/v1/prompt-automations/${encodeURIComponent(id)}/test`);
+export const rotatePromptAutomationSecret = (id: string) =>
+  sendJson<{ secret: string }>("POST", `/v1/prompt-automations/${encodeURIComponent(id)}/rotate-secret`);
+export const getPromptAutomationExecutions = (id: string) =>
+  fetchJson<{ executions: PromptAutomationExecution[] }>(`/v1/prompt-automations/${encodeURIComponent(id)}/executions`);
+export const getProtectedLabels = () => fetchJson<{ labels: string[]; admin: boolean }>("/v1/prompt-protected-labels");
+export const protectPromptLabel = (label: string) => sendJson<{ labels: string[] }>("POST", "/v1/prompt-protected-labels", { label });
+export const unprotectPromptLabel = (label: string) => sendJson<null>("DELETE", `/v1/prompt-protected-labels/${encodeURIComponent(label)}`);
