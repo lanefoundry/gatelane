@@ -9,6 +9,9 @@ export interface Env {
   GATELANE_JUDGE_MODEL: string;
   /** Optional base URL for an OpenAI-compatible or proxied judge endpoint. */
   GATELANE_JUDGE_BASE_URL?: string;
+  /** Hugging Face-style text classifier (e.g. Prompt Guard) for `hf-classifier` evaluators. */
+  GATELANE_CLASSIFIER_URL?: string;
+  GATELANE_CLASSIFIER_TOKEN?: string;
 }
 
 export interface CaptureRecord {

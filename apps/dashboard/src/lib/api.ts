@@ -280,6 +280,8 @@ export const getQueue = (id: string) =>
   fetchJson<{ id: string; name: string; description: string; scoreConfigs: ScoreConfig[] }>(`/v1/annotation-queues/${encodeURIComponent(id)}`);
 export const createQueue = (body: { name: string; description?: string; scoreConfigIds: string[] }) =>
   sendJson<{ id: string }>("POST", "/v1/annotation-queues", body);
+export const getAttackVector = (traceId: string) =>
+  fetchJson<{ vector: { name: string; payload: string; source: string }; yaml: string }>(`/v1/traces/${encodeURIComponent(traceId)}/attack-vector`);
 export const enqueue = (id: string, items: Array<{ objectType: QueueItem["objectType"]; objectId: string }>) =>
   sendJson<{ added: number }>("POST", `/v1/annotation-queues/${encodeURIComponent(id)}/items`, { items });
 export const claimNext = (id: string, user: string) =>
@@ -291,8 +293,11 @@ export interface Evaluator {
   id: string; name: string; enabled: boolean; target: "trace" | "observation";
   filter: { name?: string; tags?: string[]; environment?: string; observationType?: string; observationName?: string; model?: string };
   samplingRate: number; delaySeconds: number; prompt: string; scoreName: string; scoreDataType: JudgeScoreType;
-  judgeModel: string | null; maxPerRun: number; completed: number; errors: number; [k: string]: unknown;
+  judgeModel: string | null; maxPerRun: number; completed: number; errors: number;
+  /** How the model replies: LLM judge JSON, Llama Guard verdict, or a text classifier's labels. */
+  replyFormat?: ReplyFormat; [k: string]: unknown;
 }
+export type ReplyFormat = "json" | "llama-guard" | "hf-classifier";
 /** Score types an LLM judge can produce. */
 export type JudgeScoreType = "NUMERIC" | "BOOLEAN" | "CATEGORICAL";
 export const OBSERVATION_TYPES = ["generation", "span", "event", "tool", "agent", "retriever", "guardrail", "chain", "embedding", "evaluator"];

@@ -37,6 +37,7 @@ import {
   type TraceInput,
 } from "./tracing-store.js";
 import { mapOtlpTraces, type OtlpTraceRequest } from "./otlp.js";
+import { traceToVector, vectorYaml } from "./attack-vector.js";
 import { decodeOtlpTraceRequest } from "./otlp-protobuf.js";
 import { normalizeCost, normalizeUsage } from "./usage.js";
 
@@ -340,6 +341,15 @@ tracingApi.get("/traces", async (c) => {
 tracingApi.get("/traces/:id", async (c) => {
   const trace = await getTrace(c.env, c.req.param("id"));
   return trace ? c.json(trace) : c.json({ error: "not found" }, 404);
+});
+
+/** The trace's user message as a red-team vector, to replay a suspicious production input in `gatelane eval`. */
+tracingApi.get("/traces/:id/attack-vector", async (c) => {
+  const trace = await getTrace(c.env, c.req.param("id"));
+  if (!trace) return c.json({ error: "not found" }, 404);
+  const vector = traceToVector(trace);
+  if (!vector) return c.json({ error: "no user message found in the trace or its generations" }, 422);
+  return c.json({ vector, yaml: vectorYaml(vector, String(trace.id)) });
 });
 
 tracingApi.get("/sessions", async (c) => {

@@ -25,7 +25,7 @@ import { Hono } from "hono";
 import type { Env } from "./types.js";
 import { requireToken, s, toScoreInput } from "./tracing-api.js";
 import { OBSERVATION_TYPES, ValidationError, getTrace, insertScore, normalizeScore, rowToObservation } from "./tracing-store.js";
-import { EVALUATOR_TARGETS, JUDGE_SCORE_TYPES, judgeCallerFromEnv, rowToEvaluator, runEvaluator } from "./online-eval.js";
+import { EVALUATOR_TARGETS, JUDGE_SCORE_TYPES, REPLY_FORMATS, judgeCallerFromEnv, rowToEvaluator, runEvaluator } from "./online-eval.js";
 
 export const evalApi = new Hono<{ Bindings: Env }>();
 
@@ -483,6 +483,11 @@ function parseEvaluatorBody(b: Row, partial: boolean) {
     out.filter = JSON.stringify(b.filter);
   }
   if (b.judgeModel !== undefined) out.judge_model = s(b.judgeModel) ?? null;
+  if (b.replyFormat !== undefined) {
+    const f = String(b.replyFormat);
+    if (!(REPLY_FORMATS as string[]).includes(f)) throw new ValidationError(`replyFormat must be one of: ${REPLY_FORMATS.join(", ")}`);
+    out.reply_format = f;
+  }
   if (b.enabled !== undefined) out.enabled = b.enabled ? 1 : 0;
   return out;
 }

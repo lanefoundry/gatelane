@@ -5,6 +5,7 @@
  * fills in or overrides the fields it carries and keeps the rest, so a span
  * can be created at start and updated at end (Langfuse ingestion semantics).
  */
+import { scoreGuardrailObservation } from "./guardrail-scores.js";
 import type { Env } from "./types.js";
 import { inferCostUsd } from "./pricing.js";
 
@@ -225,6 +226,19 @@ export async function upsertObservation(env: Env, o: ObservationInput): Promise<
       ts,
     )
     .run();
+
+  const type = o.type ?? (prev?.type as string | undefined) ?? "span";
+  if (type === "guardrail") {
+    const output = p(toJson(o.output), "output");
+    await scoreGuardrailObservation(env, {
+      id: o.id,
+      traceId: o.traceId,
+      name: p(o.name, "name"),
+      output,
+      metadata,
+      level: o.level ?? (prev?.level as string | undefined) ?? null,
+    });
+  }
 }
 
 /**
