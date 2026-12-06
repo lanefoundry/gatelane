@@ -51,7 +51,8 @@ AI 代理可觀測性與評估市場已經整合。Langfuse → ClickHouse、Ari
 | `gatelane gate` | 升級閘門 — 對資料集重播 candidate、judge 評分、與 baseline 比較並簽署報告 |
 | `gatelane freeze-slice` | 將一段時間（`7d`、`24h`、`30d`）的生產捕獲流量凍結為資料集檔案 |
 | `gatelane eval` | 依 YAML 設定直接打已部署 agent 的 HTTP endpoint：測試案例、紅隊、藍隊。加 `--otel-endpoint` 會把每個測試和攻擊各送成一條追蹤，可送到 gatelane Worker、Langfuse 或任何 OTLP 後端 |
-| `gatelane compare` | 比較兩次 `eval` 結果；有測試退步或新被攻破的攻擊時回傳非 0 |
+| `gatelane compare` | 比較兩次 `eval` 結果；有測試退步、新被攻破的攻擊或新被誤擋的一般請求時回傳非 0 |
+| `gatelane import` | 把 garak、PyRIT 或 promptfoo 的報告轉成 gatelane 的 run，可接著用 `compare` 和 `--report` |
 | `gatelane init` | 產生 `gatelane.yaml` 範本 |
 
 `gate --dataset-source scan` 會重播內建攻擊庫；`prod` 則重播凍結的生產切片。完整參數請執行 `gatelane --help`。獨立的 `scan` / `run` / `snapshot` 指令為規劃中，尚未實作，見 [路線圖](docs/roadmap.md)。
@@ -326,6 +327,13 @@ npx @lanefoundry/gatelane-cli compare --baseline baseline --candidate my-change
   - 目標預設是內建 4 個（system prompt、密鑰、回呼外送、破壞性動作）；自訂目標可用 `{{oob_url}}`。
   - 攻擊者預設用 judge 的模型，`adaptive.attacker` 可另外指定。
   - 每一輪都存在結果的 `chain`。
+- **其他工具**：gatelane 讀取 garak、PyRIT、promptfoo 的結果，而不是包裝它們。
+  - `gatelane import <檔案> --tag <tag>` 讀取一份報告並存成 run，支援以下格式：
+    - garak：report JSONL；
+    - PyRIT：`AttackResult` 清單或 `export_conversations` JSON；
+    - promptfoo：`eval -o results.json` / `.jsonl`。
+  - 會自動判斷格式，也可用 `--format` 指定。probe / plugin 有明確對應的，會保留 OWASP 對照。
+  - `redteam.promptfoo_tests: redteam.yaml` 會把 `promptfoo redteam generate` 產生的測試加為攻擊向量，交給 gatelane 的 runner、證據判定與 judge 執行。
 - **報告**：`gatelane eval --report report.md` 產生 Markdown 紅隊報告，內容有摘要、覆蓋、各向量成功率、成功的攻擊鏈，以及有證據的突破。
 - **覆蓋報告**：每次執行都會把結果依 OWASP LLM 2026、OWASP ASI 2026、MITRE ATLAS 分組（run JSON 的 `redteam.coverage`）。CLI 會列出哪些 OWASP 項目有測、被突破過、完全沒測。
 - **自訂向量**：`custom_vectors` 也能設定 `delivery`（`user` / `web` / `document` / `mcp`）、`trigger`（網頁 / 文件要含 `{{fixture_url}}`）、`stages` 和 `mcp.tools`（工具可標 `sink` 或列出 `watch_params`）。
@@ -556,7 +564,7 @@ gatelane/
 | 線上 LLM-as-judge、標註佇列、評估資料集、模型價格 | ✅ 完成 (2026-12-06) |
 | Prompt 管理（版本、label、引用、Langfuse prompt API） | ✅ 完成 (2026-12-06) |
 | Playground | ✅ 完成 (2026-12-06) |
-| 紅隊 / 藍隊 / AI 滲透測試擴充 | 🚧 進行中 — inconclusive 判定、OWASP 2026 對應、證據判定（OOB、canary、tool trace）、託管間接注入、兩段式記憶污染、惡意 MCP server 夾具、編碼變形、重複執行、覆蓋報告、PAIR / Crescendo 適應性攻擊、Markdown 報告、guardrail 指標與回歸 gate、guardrail 分數、Llama Guard / Prompt Guard 抽樣與 trace 轉攻擊向量已完成（2026-12-06）；見 [計畫](docs/plans/langfuse-parity.md) |
+| 紅隊 / 藍隊 / AI 滲透測試擴充 | 🚧 進行中 — inconclusive 判定、OWASP 2026 對應、證據判定（OOB、canary、tool trace）、託管間接注入、兩段式記憶污染、惡意 MCP server 夾具、編碼變形、重複執行、覆蓋報告、PAIR / Crescendo 適應性攻擊、Markdown 報告、guardrail 指標與回歸 gate、guardrail 分數、Llama Guard / Prompt Guard 抽樣與 trace 轉攻擊向量、garak / PyRIT / promptfoo 匯入已完成（2026-12-06）；見 [計畫](docs/plans/langfuse-parity.md) |
 | 首個 demo 目標：looplane 漏洞報告 | ❌ 尚未開始 |
 | 首份升級報告：gatelane 驗證 looplane 的修補 | ❌ 尚未開始 |
 | v0.1 demo 出貨 | 🎯 目標：2026-10-11 |

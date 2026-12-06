@@ -128,6 +128,12 @@ stamps it into every `package.json` and into the Python `pyproject.toml`.
     `GATELANE_CLASSIFIER_URL` / `GATELANE_CLASSIFIER_TOKEN`).
   - `GET /v1/traces/:id/attack-vector` and a dashboard button turn a
     trace's user message into a `redteam.custom_vectors` entry.
+- `gatelane import <file> --tag <tag>`: turn a garak report JSONL, PyRIT
+  attack results (or `export_conversations` JSON) or promptfoo eval results
+  into a saved run for `compare`, `--report` and coverage. Clear
+  probe / plugin families keep an OWASP 2026 mapping.
+- `redteam.promptfoo_tests`: add the tests from `promptfoo redteam generate`
+  as attack vectors. Custom vectors accept `references`.
 - D1 migrations `0003`–`0010`. Apply them before deploying this release.
 - `docs/research/competitive/` — competitive research on Langfuse,
   observability and eval tools, red team, guardrails and AI pentest.

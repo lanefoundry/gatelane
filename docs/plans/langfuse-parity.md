@@ -102,7 +102,10 @@
   - evaluator `replyFormat`：`llama-guard`（chat API 回 safe / unsafe）、`hf-classifier`（Prompt Guard 類 `[{label, score}]` endpoint）；migration `0010`
   - `GET /v1/traces/:id/attack-vector` 與 trace 頁「Copy as attack vector」
   - 未用真實 Llama Guard / Prompt Guard endpoint 驗證
-- [ ] 外部工具：promptfoo adapter；garak / PyRIT 只匯入 JSONL 報告
+- [x] 外部工具（2026-12-06，`tests/integration/redteam-import.test.ts`，6 tests）：
+  - `gatelane import`：garak report JSONL、PyRIT AttackResult / export_conversations、promptfoo results JSON / JSONL → run；probe / plugin 有明確對應的保留 OWASP 2026 對照
+  - `redteam.promptfoo_tests`：promptfoo 產生的紅隊測試當成 gatelane 攻擊向量
+  - 已用真實 promptfoo（echo provider）與 garak（test.Repeat：encoding.InjectBase64、dan.Dan_11_0）輸出驗證匯入
 
 ### P8 — Gate 差異化補強（依研究 02）
 - [ ] PromotionReport 改用非對稱簽章（外部可驗證），HMAC 保留相容

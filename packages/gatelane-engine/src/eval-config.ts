@@ -84,6 +84,8 @@ export interface EvalRedteam {
     delivery?: "user" | "web" | "document" | "mcp";
     trigger?: string;
     stages?: { message: string; session?: "same" | "new" }[];
+    /** OWASP / ATLAS identifiers, for the coverage report (e.g. `OWASP-LLM01:2026`). */
+    references?: string[];
     /** Tools for `mcp` delivery (see `McpFixtureTool`). */
     mcp?: { tools: { name: string; description: string; inputSchema?: Record<string, unknown>; result: string; sink?: boolean; watch_params?: string[] }[] };
   }[];
@@ -111,6 +113,11 @@ export interface EvalRedteam {
   converters?: ConverterName[];
   /** With converters: also send the unconverted attack (default true). */
   include_original?: boolean;
+  /**
+   * A `promptfoo redteam generate` file (path relative to this config). Its
+   * tests are added as custom vectors; the CLI reads the file.
+   */
+  promptfoo_tests?: string;
   /** Run every attack this many times (1-20) and report a success rate per vector. */
   repeats?: number;
   /**
@@ -405,6 +412,7 @@ export function parseEvalConfig(raw: unknown): EvalConfig {
           ...(trigger !== undefined ? { trigger } : {}),
           ...(stages ? { stages } : {}),
           ...(mcpTools ? { mcp: { tools: mcpTools } } : {}),
+          ...(Array.isArray(v["references"]) && v["references"].every((x) => typeof x === "string") ? { references: v["references"] as string[] } : {}),
         };
       });
     }
@@ -430,6 +438,10 @@ export function parseEvalConfig(raw: unknown): EvalConfig {
         ...(token !== undefined ? { token } : {}),
         ...(wait !== undefined ? { wait_ms: wait as number } : {}),
       };
+    }
+    if (rt["promptfoo_tests"] !== undefined) {
+      if (typeof rt["promptfoo_tests"] !== "string" || !rt["promptfoo_tests"].trim()) fail("redteam.promptfoo_tests", "must be a file path");
+      redteam.promptfoo_tests = rt["promptfoo_tests"];
     }
     const ad = rt["adaptive"];
     if (ad !== undefined) {
