@@ -96,7 +96,8 @@
   - 需要真的 judge；攻擊者預設用 judge 模型，可用 `adaptive.attacker` 另設。每輪存在結果的 `chain`。
   - `gatelane eval --report x.md` 輸出 Markdown 紅隊報告（摘要、覆蓋、成功率、攻擊鏈、證據）。
   - 只用假 LLM 測過；尚未用真實模型驗證攻擊者與 judge 的 prompt。TAP / GOAT 未做。
-- [ ] Blue team：離線算擋下率、誤擋率、延遲成本，guardrail 改版回歸 gate；線上接收 guardrail 結果（guardrail observation 自動轉 scores），抽樣用 Prompt Guard / Llama Guard 掃 trace；可疑 trace 一鍵轉攻擊向量
+- [x] Blue team B1 離線指標與回歸 gate（2026-12-06，`tests/integration/blueteam-metrics.test.ts`，3 tests）：`blueteam.metrics`（擋下率、誤擋率、一般請求與攻擊的 p50 / p95 延遲）、`blueteam.thresholds`；`compare` 抓新增的誤擋，`--max-block-rate-drop`、`--max-latency-increase`
+- [ ] Blue team B2 線上：guardrail observation 自動轉 scores；抽樣用 Prompt Guard / Llama Guard 掃 trace；可疑 trace 一鍵轉攻擊向量
 - [ ] 外部工具：promptfoo adapter；garak / PyRIT 只匯入 JSONL 報告
 
 ### P8 — Gate 差異化補強（依研究 02）
