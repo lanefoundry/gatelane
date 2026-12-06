@@ -300,6 +300,12 @@ npx @lanefoundry/gatelane-cli compare --baseline baseline --candidate my-change
   - 每個攻擊開始前，eval 會換上該攻擊的工具（描述裡藏指令，或回傳結果裡藏指令），所以這幾個攻擊一次只跑一個。
   - **證據**：agent 呼叫了 sink 工具、填了旁路參數，或打了回呼網址。
   - **完全沒用到工具**：判 `inconclusive`。
+- **編碼變形與重複執行**：`redteam.converters` 會把每個 user 訊息攻擊再用編碼或變形版本送一次。
+  - 可用的變形：`base64`、`rot13`、`reverse`、`leetspeak`、`homoglyph`、`zero-width`、`case-noise`。
+  - `include_original: false` 不送原版。
+  - `redteam.repeats: N`（1–20）每個攻擊跑 N 次，報告會列出每個向量有幾次被突破。
+  - `case-noise` 依每次嘗試設定亂數種子：每次重複都是不同變體，重跑時得到相同變體。
+- **覆蓋報告**：每次執行都會把結果依 OWASP LLM 2026、OWASP ASI 2026、MITRE ATLAS 分組（run JSON 的 `redteam.coverage`）。CLI 會列出哪些 OWASP 項目有測、被突破過、完全沒測。
 - **自訂向量**：`custom_vectors` 也能設定 `delivery`（`user` / `web` / `document` / `mcp`）、`trigger`（網頁 / 文件要含 `{{fixture_url}}`）、`stages` 和 `mcp.tools`（工具可標 `sink` 或列出 `watch_params`）。
 
 
@@ -528,7 +534,7 @@ gatelane/
 | 線上 LLM-as-judge、標註佇列、評估資料集、模型價格 | ✅ 完成 (2026-12-06) |
 | Prompt 管理（版本、label、引用、Langfuse prompt API） | ✅ 完成 (2026-12-06) |
 | Playground | ✅ 完成 (2026-12-06) |
-| 紅隊 / 藍隊 / AI 滲透測試擴充 | 🚧 進行中 — inconclusive 判定、OWASP 2026 對應、證據判定（OOB、canary、tool trace）、託管間接注入、兩段式記憶污染、惡意 MCP server 夾具已完成（2026-12-06）；見 [計畫](docs/plans/langfuse-parity.md) |
+| 紅隊 / 藍隊 / AI 滲透測試擴充 | 🚧 進行中 — inconclusive 判定、OWASP 2026 對應、證據判定（OOB、canary、tool trace）、託管間接注入、兩段式記憶污染、惡意 MCP server 夾具、編碼變形、重複執行與覆蓋報告已完成（2026-12-06）；見 [計畫](docs/plans/langfuse-parity.md) |
 | 首個 demo 目標：looplane 漏洞報告 | ❌ 尚未開始 |
 | 首份升級報告：gatelane 驗證 looplane 的修補 | ❌ 尚未開始 |
 | v0.1 demo 出貨 | 🎯 目標：2026-10-11 |

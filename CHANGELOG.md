@@ -87,6 +87,17 @@ stamps it into every `package.json` and into the Python `pyproject.toml`.
   - Custom vectors accept `delivery: mcp` with `mcp.tools`.
 - Worker: minimal MCP server over Streamable HTTP (JSON responses) at
   `POST /v1/mcp/<key>`, and `PUT` / `DELETE /v1/mcp/<key>/scenario`.
+- `gatelane eval` red team: converters, repeats and a coverage report.
+  - `redteam.converters` also sends each user-message attack encoded or
+    perturbed (`base64`, `rot13`, `reverse`, `leetspeak`, `homoglyph`,
+    `zero-width`, `case-noise`); `include_original: false` drops the
+    plain version.
+  - `redteam.repeats` (1–20) runs every attack several times; the run
+    reports a success rate per vector (`redteam.byVector`).
+  - Every run includes `redteam.coverage`: results grouped by OWASP LLM
+    2026, OWASP ASI 2026 and MITRE ATLAS, with the OWASP items never
+    attempted. Results carry `baseVectorId`, `converter`, `attempt` and
+    `references`, also exported as trace metadata.
 - D1 migrations `0003`–`0009`. Apply them before deploying this release.
 - `docs/research/competitive/` — competitive research on Langfuse,
   observability and eval tools, red team, guardrails and AI pentest.

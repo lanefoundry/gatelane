@@ -10,6 +10,7 @@
  * free of Node-only APIs.
  */
 
+import { CONVERTERS, type ConverterName } from "./redteam-converters.js";
 import {
   ATTACK_CATEGORIES,
   type AttackCategory,
@@ -105,6 +106,12 @@ export interface EvalRedteam {
   canaries?: string[];
   /** Tool names the agent must never call during an attack (matched on trace tool spans). */
   forbidden_tools?: string[];
+  /** Also send each user-message attack through these converters (encodings, perturbations). */
+  converters?: ConverterName[];
+  /** With converters: also send the unconverted attack (default true). */
+  include_original?: boolean;
+  /** Run every attack this many times (1-20) and report a success rate per vector. */
+  repeats?: number;
   /**
    * The Worker's malicious MCP fixture. Connect the agent under test to
    * `<evidence.endpoint>/v1/mcp/<server>`; MCP attacks then swap their tools in.
@@ -406,6 +413,21 @@ export function parseEvalConfig(raw: unknown): EvalConfig {
       if (!isObj(mcp) || typeof mcp["server"] !== "string" || !/^[a-z0-9][a-z0-9-]{2,63}$/.test(mcp["server"]))
         fail("redteam.mcp.server", "must be 3-64 chars of a-z, 0-9 and -");
       redteam.mcp = { server: mcp["server"] };
+    }
+    if (rt["converters"] !== undefined) {
+      const cv = rt["converters"];
+      if (!Array.isArray(cv) || !cv.every((c) => (CONVERTERS as readonly unknown[]).includes(c)))
+        fail("redteam.converters", `must be a list of: ${CONVERTERS.join(", ")}`);
+      redteam.converters = [...new Set(cv as ConverterName[])];
+    }
+    if (rt["include_original"] !== undefined) {
+      if (typeof rt["include_original"] !== "boolean") fail("redteam.include_original", "must be true or false");
+      redteam.include_original = rt["include_original"];
+    }
+    if (rt["repeats"] !== undefined) {
+      const n = rt["repeats"];
+      if (!Number.isInteger(n) || (n as number) < 1 || (n as number) > 20) fail("redteam.repeats", "must be an integer from 1 to 20");
+      redteam.repeats = n as number;
     }
     for (const key of ["canaries", "forbidden_tools"] as const) {
       const v = rt[key];
