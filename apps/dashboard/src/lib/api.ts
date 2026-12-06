@@ -12,9 +12,35 @@ export function setToken(token: string): void {
   else localStorage.removeItem(TOKEN_KEY);
 }
 
+const PROJECT_KEY = "gatelane.project";
+const ENV_KEY = "gatelane.environment";
+
+/** Selected project (sent as X-Gatelane-Project); empty means the token's own / default project. */
+export function getProject(): string {
+  return localStorage.getItem(PROJECT_KEY) ?? "";
+}
+export function setProject(id: string): void {
+  if (id) localStorage.setItem(PROJECT_KEY, id);
+  else localStorage.removeItem(PROJECT_KEY);
+}
+/** Selected environment filter for traces, sessions, users and metrics; empty means all. */
+export function getEnvironment(): string {
+  return localStorage.getItem(ENV_KEY) ?? "";
+}
+export function setEnvironment(env: string): void {
+  if (env) localStorage.setItem(ENV_KEY, env);
+  else localStorage.removeItem(ENV_KEY);
+}
+const withEnv = <T extends object>(f: T): T & { environment?: string } => ({ environment: getEnvironment() || undefined, ...f });
+
 function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
   const token = getToken();
-  return token ? { Authorization: `Bearer ${token}`, ...extra } : extra;
+  const project = getProject();
+  return {
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(project ? { "X-Gatelane-Project": project } : {}),
+    ...extra,
+  };
 }
 
 async function fetchJson<T>(path: string): Promise<T> {
@@ -190,7 +216,7 @@ function qs(params: Record<string, string | number | undefined>): string {
 
 export function getTraces(f: { userId?: string; sessionId?: string; name?: string; tag?: string; since?: string; search?: string; fullText?: boolean; limit?: number; offset?: number }) {
   const { tag, fullText, ...rest } = f;
-  return fetchJson<{ traces: TraceSummary[] }>(`/v1/traces${qs({ ...rest, tags: tag, searchType: fullText ? "content" : undefined })}`);
+  return fetchJson<{ traces: TraceSummary[] }>(`/v1/traces${qs({ ...withEnv(rest), tags: tag, searchType: fullText ? "content" : undefined })}`);
 }
 
 export interface UserSummary {
@@ -207,7 +233,7 @@ export interface UserSummary {
 }
 
 export function getUsers(f: { search?: string; limit?: number; offset?: number } = {}) {
-  return fetchJson<{ users: UserSummary[] }>(`/v1/users${qs(f)}`);
+  return fetchJson<{ users: UserSummary[] }>(`/v1/users${qs(withEnv(f))}`);
 }
 
 export function getUser(id: string) {
@@ -219,7 +245,7 @@ export function getTrace(id: string) {
 }
 
 export function getSessions(f: { userId?: string; limit?: number; offset?: number } = {}) {
-  return fetchJson<{ sessions: SessionSummary[] }>(`/v1/sessions${qs(f)}`);
+  return fetchJson<{ sessions: SessionSummary[] }>(`/v1/sessions${qs(withEnv(f))}`);
 }
 
 export function getSession(id: string) {
@@ -251,7 +277,7 @@ export async function createScore(body: {
 }
 
 export function getDailyMetrics(f: { since?: string; until?: string } = {}) {
-  return fetchJson<{ rows: MetricsRow[] }>(`/v1/metrics/daily${qs(f)}`);
+  return fetchJson<{ rows: MetricsRow[] }>(`/v1/metrics/daily${qs(withEnv(f))}`);
 }
 
 // --- evaluation loop (P3) ------------------------------------------------------
@@ -511,3 +537,32 @@ export const deleteAlert = (id: string) => sendJson<null>("DELETE", `/v1/alerts/
 export const testAlert = (id: string) => sendJson<{ delivered: boolean; httpStatus: number | null; error: string | null }>("POST", `/v1/alerts/${encodeURIComponent(id)}/test`);
 export const getAlertEvents = (id: string) => fetchJson<{ events: AlertEvent[] }>(`/v1/alerts/${encodeURIComponent(id)}/events`);
 export const evaluateAlertsNow = () => sendJson<{ results: { id: string; value: number | null; state: string; notified: string | null }[] }>("POST", "/v1/alerts/evaluate");
+
+// --- projects (multi-project) ----------------------------------------------------
+
+export interface Project { id: string; name: string; createdAt: string; traceCount: number; lastTraceAt: string | null; keyCount: number; [k: string]: unknown }
+export interface ApiKey { id: string; projectId: string; publicKey: string; secretHint: string; note: string | null; createdAt: string; lastUsedAt: string | null; revokedAt: string | null; [k: string]: unknown }
+
+async function send<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    method, headers: authHeaders({ "Content-Type": "application/json" }), body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : null;
+  if (!res.ok) throw new Error(data?.error ?? `API error: ${res.status}`);
+  return data as T;
+}
+
+export const whoami = () => fetchJson<{ kind: "admin" | "capture" | "project"; projectId: string }>("/v1/whoami");
+export const getEnvironments = () => fetchJson<{ environments: { name: string; traceCount: number; lastAt: string }[] }>("/v1/environments");
+export const getProjects = () => fetchJson<{ projects: Project[] }>("/v1/projects");
+export const createProject = (name: string, id?: string) => send<Project>("POST", "/v1/projects", { name, ...(id ? { id } : {}) });
+export const renameProject = (id: string, name: string) => send<Project>("PATCH", `/v1/projects/${encodeURIComponent(id)}`, { name });
+export const deleteProject = (id: string) => send<null>("DELETE", `/v1/projects/${encodeURIComponent(id)}`);
+export const getApiKeys = (projectId: string) => fetchJson<{ apiKeys: ApiKey[] }>(`/v1/projects/${encodeURIComponent(projectId)}/api-keys`);
+export const createApiKey = (projectId: string, note?: string) =>
+  send<ApiKey & { secretKey: string }>("POST", `/v1/projects/${encodeURIComponent(projectId)}/api-keys`, { note });
+export const revokeApiKey = (projectId: string, keyId: string) =>
+  send<null>("DELETE", `/v1/projects/${encodeURIComponent(projectId)}/api-keys/${encodeURIComponent(keyId)}`);
+/** Where SDKs should send traces: the API base, or this page's origin when served same-origin. */
+export const apiBaseUrl = () => API_BASE || window.location.origin;

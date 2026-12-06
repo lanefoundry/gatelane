@@ -13,15 +13,19 @@
  *   POST /v1/scores             create a score
  *   GET  /v1/scores
  *   GET  /v1/metrics/daily      usage per day × model
+ *   GET  /v1/environments       environments seen in the project's traces
  *
- * Every route requires the capture token, as `Authorization: Bearer <token>`
- * or `Authorization: Basic base64(<any>:<token>)` (the form Langfuse OTel
- * setups send).
+ * Every route is project-scoped (see auth.ts): a project API key
+ * (`Basic base64(pk:sk)`, the form Langfuse SDKs send, or `Bearer sk`) reads
+ * and writes its own project; the capture and admin tokens pick one with
+ * `X-Gatelane-Project` (default `default`).
  */
-import { Hono, type Context, type Handler, type MiddlewareHandler } from "hono";
+import { Hono, type Context, type Handler } from "hono";
+import { projectOf, requireProject, type AppEnv } from "./auth.js";
 import type { Env } from "./types.js";
 import {
   OBSERVATION_TYPES,
+  ProjectConflictError,
   ValidationError,
   dailyMetrics,
   getSession,
@@ -44,54 +48,14 @@ import { traceToVector, vectorYaml } from "./attack-vector.js";
 import { decodeOtlpTraceRequest } from "./otlp-protobuf.js";
 import { normalizeCost, normalizeUsage } from "./usage.js";
 
-export const tracingApi = new Hono<{ Bindings: Env }>();
+export const tracingApi = new Hono<AppEnv>();
 
 // --- auth --------------------------------------------------------------------
 
-function safeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-}
+export { isAdminRequest, requireToken, tokenFromAuthHeader } from "./auth.js";
 
-export function tokenFromAuthHeader(header: string | undefined): string | undefined {
-  if (!header) return undefined;
-  const [scheme, value] = header.split(" ", 2);
-  if (!value) return undefined;
-  if (scheme?.toLowerCase() === "bearer") return value.trim();
-  if (scheme?.toLowerCase() === "basic") {
-    try {
-      const decoded = atob(value.trim());
-      const idx = decoded.indexOf(":");
-      return idx === -1 ? undefined : decoded.slice(idx + 1);
-    } catch {
-      return undefined;
-    }
-  }
-  return undefined;
-}
-
-export const requireToken: MiddlewareHandler<{ Bindings: Env }> = async (c, next) => {
-  const expected = c.env.GATELANE_CAPTURE_TOKEN;
-  const got = tokenFromAuthHeader(c.req.header("Authorization"));
-  const ok = !!got && ((!!expected && safeEqual(got, expected)) || isAdminToken(c.env, got));
-  if (!ok) return c.json({ error: "unauthorized" }, 401);
-  await next();
-};
-
-function isAdminToken(env: Env, got: string | undefined): boolean {
-  const admin = env.GATELANE_ADMIN_TOKEN;
-  return !!admin && !!got && safeEqual(got, admin);
-}
-
-/** True when the request carries GATELANE_ADMIN_TOKEN (Bearer, or the Basic auth secret). */
-export function isAdminRequest(env: Env, authorization: string | undefined): boolean {
-  return isAdminToken(env, tokenFromAuthHeader(authorization));
-}
-
-for (const path of ["/ingestion", "/otel/*", "/traces", "/traces/*", "/sessions", "/sessions/*", "/users", "/users/*", "/scores", "/metrics/*"]) {
-  tracingApi.use(path, requireToken);
+for (const path of ["/ingestion", "/otel/*", "/traces", "/traces/*", "/sessions", "/sessions/*", "/users", "/users/*", "/scores", "/metrics/daily", "/environments"]) {
+  tracingApi.use(path, requireProject);
 }
 
 // --- ingestion ---------------------------------------------------------------
@@ -203,13 +167,13 @@ const EVENT_OBSERVATION_TYPE: Record<string, ObservationType | undefined> = {
   "observation-update": undefined,
 };
 
-export async function applyIngestionEvent(env: Env, ev: IngestionEvent): Promise<void> {
+export async function applyIngestionEvent(env: Env, projectId: string, ev: IngestionEvent): Promise<void> {
   const body = ev.body;
   if (!body || typeof body !== "object") throw new ValidationError("event body is required");
   const type = ev.type ?? "";
-  if (type === "trace-create") return upsertTrace(env, toTraceInput(body, ev.timestamp));
+  if (type === "trace-create") return upsertTrace(env, projectId, toTraceInput(body, ev.timestamp));
   if (type === "score-create") {
-    await insertScore(env, toScoreInput(body));
+    await insertScore(env, projectId, toScoreInput(body));
     return;
   }
   if (type in EVENT_OBSERVATION_TYPE) {
@@ -221,12 +185,12 @@ export async function applyIngestionEvent(env: Env, ev: IngestionEvent): Promise
     }
     if (type === "event-create" && !o.endTime) o.endTime = o.startTime ?? ev.timestamp;
     if (!o.startTime && type.endsWith("-create")) o.startTime = ev.timestamp;
-    return upsertObservation(env, o);
+    return upsertObservation(env, projectId, o);
   }
   throw new ValidationError(`unknown event type "${type}"`);
 }
 
-const ingestionHandler = async (c: Context<{ Bindings: Env }>) => {
+const ingestionHandler = async (c: Context<AppEnv>) => {
   let payload: { batch?: IngestionEvent[] };
   try {
     payload = await c.req.json();
@@ -245,10 +209,10 @@ const ingestionHandler = async (c: Context<{ Bindings: Env }>) => {
   for (const { ev, i } of events) {
     const id = ev.id ?? String(i);
     try {
-      await applyIngestionEvent(c.env, ev);
+      await applyIngestionEvent(c.env, projectOf(c), ev);
       successes.push({ id, status: 201 });
     } catch (err) {
-      const status = err instanceof ValidationError ? 400 : 500;
+      const status = err instanceof ProjectConflictError ? 409 : err instanceof ValidationError ? 400 : 500;
       errors.push({ id, status, message: err instanceof Error ? err.message : String(err) });
     }
   }
@@ -287,7 +251,7 @@ function encodeExportResponse(rejected: number, message: string): Uint8Array<Arr
  * deflate. Mounted at `/v1/otel/v1/traces` and at Langfuse's path
  * `/api/public/otel/v1/traces` so the official Langfuse SDKs can point here.
  */
-export const otlpTracesHandler: Handler<{ Bindings: Env }> = async (c) => {
+export const otlpTracesHandler: Handler<AppEnv> = async (c) => {
   const ct = c.req.header("content-type")?.toLowerCase() ?? "";
   const isProtobuf = ct.includes("protobuf");
   let body: OtlpTraceRequest;
@@ -304,14 +268,14 @@ export const otlpTracesHandler: Handler<{ Bindings: Env }> = async (c) => {
   const messages: string[] = [];
   for (const t of traces) {
     try {
-      await upsertTrace(c.env, t);
+      await upsertTrace(c.env, projectOf(c), t);
     } catch (err) {
       messages.push(String(err));
     }
   }
   for (const o of observations) {
     try {
-      await upsertObservation(c.env, o);
+      await upsertObservation(c.env, projectOf(c), o);
     } catch (err) {
       rejected++;
       messages.push(String(err));
@@ -327,12 +291,12 @@ export const otlpTracesHandler: Handler<{ Bindings: Env }> = async (c) => {
 tracingApi.post("/otel/v1/traces", otlpTracesHandler);
 
 /** Langfuse-compatible paths, mounted at `/api/public`. */
-export const langfuseCompatApi = new Hono<{ Bindings: Env }>();
-langfuseCompatApi.use("/otel/*", requireToken);
+export const langfuseCompatApi = new Hono<AppEnv>();
+langfuseCompatApi.use("/otel/*", requireProject);
 langfuseCompatApi.post("/otel/v1/traces", otlpTracesHandler);
 
 // Langfuse JS SDK v3 / Python SDK v2 batch path.
-langfuseCompatApi.use("/ingestion", requireToken);
+langfuseCompatApi.use("/ingestion", requireProject);
 langfuseCompatApi.post("/ingestion", ingestionHandler);
 
 /**
@@ -350,7 +314,7 @@ const LEGACY: Array<{ method: "post" | "patch"; path: string; type: string; idFi
   { method: "post", path: "/scores", type: "score-create" },
 ];
 for (const { method, path, type, idField } of LEGACY) {
-  langfuseCompatApi.use(path, requireToken);
+  langfuseCompatApi.use(path, requireProject);
   langfuseCompatApi[method](path, async (c) => {
     let body: Record<string, unknown>;
     try {
@@ -363,13 +327,14 @@ for (const { method, path, type, idField } of LEGACY) {
     if (typeof id !== "string" || !id) return c.json({ error: `${idField ?? "id"} must be a string` }, 400);
     // Legacy PATCH bodies may omit traceId: take it from the observation being updated.
     if (method === "patch" && !body.traceId) {
-      const row = await c.env.DB.prepare("SELECT trace_id FROM observations WHERE id = ?").bind(id).first<{ trace_id: string }>();
+      const row = await c.env.DB.prepare("SELECT trace_id FROM observations WHERE id = ? AND project_id = ?").bind(id, projectOf(c)).first<{ trace_id: string }>();
       if (!row) return c.json({ error: `observation ${id} not found` }, 404);
       body.traceId = row.trace_id;
     }
     try {
-      await applyIngestionEvent(c.env, { id: crypto.randomUUID(), type, timestamp: new Date().toISOString(), body: { ...body, id } });
+      await applyIngestionEvent(c.env, projectOf(c), { id: crypto.randomUUID(), type, timestamp: new Date().toISOString(), body: { ...body, id } });
     } catch (err) {
+      if (err instanceof ProjectConflictError) return c.json({ error: err.message }, 409);
       if (err instanceof ValidationError) return c.json({ error: err.message }, 400);
       throw err;
     }
@@ -384,7 +349,7 @@ const intQuery = (v: string | undefined) => (v === undefined ? undefined : Numbe
 tracingApi.get("/traces", async (c) => {
   const q = c.req.query();
   const tags = c.req.queries("tags") ?? (q.tag ? [q.tag] : undefined);
-  const traces = await listTraces(c.env, {
+  const traces = await listTraces(c.env, projectOf(c), {
     userId: q.userId,
     sessionId: q.sessionId,
     name: q.name,
@@ -402,22 +367,22 @@ tracingApi.get("/traces", async (c) => {
 
 tracingApi.get("/users", async (c) => {
   const q = c.req.query();
-  return c.json({ users: await listUsers(c.env, { search: q.search, since: q.since, limit: intQuery(q.limit), offset: intQuery(q.offset) }) });
+  return c.json({ users: await listUsers(c.env, projectOf(c), { search: q.search, environment: q.environment, since: q.since, limit: intQuery(q.limit), offset: intQuery(q.offset) }) });
 });
 
 tracingApi.get("/users/:id", async (c) => {
-  const [user] = await listUsers(c.env, { userId: c.req.param("id"), limit: 1 });
+  const [user] = await listUsers(c.env, projectOf(c), { userId: c.req.param("id"), limit: 1 });
   return user ? c.json(user) : c.json({ error: "user not found" }, 404);
 });
 
 tracingApi.get("/traces/:id", async (c) => {
-  const trace = await getTrace(c.env, c.req.param("id"));
+  const trace = await getTrace(c.env, projectOf(c), c.req.param("id"));
   return trace ? c.json(trace) : c.json({ error: "not found" }, 404);
 });
 
 /** The trace's user message as a red-team vector, to replay a suspicious production input in `gatelane eval`. */
 tracingApi.get("/traces/:id/attack-vector", async (c) => {
-  const trace = await getTrace(c.env, c.req.param("id"));
+  const trace = await getTrace(c.env, projectOf(c), c.req.param("id"));
   if (!trace) return c.json({ error: "not found" }, 404);
   const vector = traceToVector(trace);
   if (!vector) return c.json({ error: "no user message found in the trace or its generations" }, 422);
@@ -426,8 +391,9 @@ tracingApi.get("/traces/:id/attack-vector", async (c) => {
 
 tracingApi.get("/sessions", async (c) => {
   const q = c.req.query();
-  const sessions = await listSessions(c.env, {
+  const sessions = await listSessions(c.env, projectOf(c), {
     userId: q.userId,
+    environment: q.environment,
     since: q.since,
     limit: intQuery(q.limit),
     offset: intQuery(q.offset),
@@ -436,7 +402,7 @@ tracingApi.get("/sessions", async (c) => {
 });
 
 tracingApi.get("/sessions/:id", async (c) => {
-  const session = await getSession(c.env, c.req.param("id"));
+  const session = await getSession(c.env, projectOf(c), c.req.param("id"));
   return session ? c.json(session) : c.json({ error: "not found" }, 404);
 });
 
@@ -448,9 +414,10 @@ tracingApi.post("/scores", async (c) => {
     return c.json({ error: "invalid JSON" }, 400);
   }
   try {
-    const id = await insertScore(c.env, toScoreInput(body));
+    const id = await insertScore(c.env, projectOf(c), toScoreInput(body));
     return c.json({ id }, 201);
   } catch (err) {
+    if (err instanceof ProjectConflictError) return c.json({ error: err.message }, 409);
     if (err instanceof ValidationError) return c.json({ error: err.message }, 400);
     throw err;
   }
@@ -458,7 +425,7 @@ tracingApi.post("/scores", async (c) => {
 
 tracingApi.get("/scores", async (c) => {
   const q = c.req.query();
-  const scores = await listScores(c.env, {
+  const scores = await listScores(c.env, projectOf(c), {
     traceId: q.traceId,
     name: q.name,
     source: q.source,
@@ -468,8 +435,16 @@ tracingApi.get("/scores", async (c) => {
   return c.json({ scores });
 });
 
+/** Environments seen in the project's traces (for the dashboard's environment switcher). */
+tracingApi.get("/environments", async (c) => {
+  const { results } = await c.env.DB.prepare(
+    "SELECT environment, COUNT(*) AS trace_count, MAX(timestamp) AS last_at FROM traces WHERE project_id = ? GROUP BY environment ORDER BY last_at DESC",
+  ).bind(projectOf(c)).all<{ environment: string; trace_count: number; last_at: string }>();
+  return c.json({ environments: results.map((r) => ({ name: r.environment, traceCount: r.trace_count, lastAt: r.last_at })) });
+});
+
 tracingApi.get("/metrics/daily", async (c) => {
   const q = c.req.query();
-  const rows = await dailyMetrics(c.env, { since: q.since, until: q.until });
+  const rows = await dailyMetrics(c.env, projectOf(c), { since: q.since, until: q.until, environment: q.environment });
   return c.json({ rows });
 });

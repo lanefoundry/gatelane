@@ -21,6 +21,7 @@ import { MockLLMCaller } from "@lanefoundry/gatelane-engine/llm";
 import type { Env } from "./types.js";
 import { requireToken } from "./tracing-api.js";
 import { ValidationError, upsertObservation, upsertTrace } from "./tracing-store.js";
+import { projectOf } from "./auth.js";
 import { inferCost } from "./pricing.js";
 import { PromptNotFound, resolveReferences } from "./prompts-store.js";
 import { EncryptionUnavailable } from "./secrets.js";
@@ -194,6 +195,7 @@ async function* mockEvents(req: ChatRequest, stream: boolean): AsyncGenerator<St
 }
 
 interface RunContext {
+  projectId: string;
   providerName: string;
   adapter: Adapter | "mock";
   req: ChatRequest;
@@ -226,11 +228,11 @@ async function finishRun(env: Env, rc: RunContext, result: ChatResult | null, er
       ...(rc.req.seed !== undefined ? { seed: rc.req.seed } : {}),
       ...(rc.req.toolChoice !== undefined ? { tool_choice: rc.req.toolChoice } : {}),
     };
-    await upsertTrace(env, {
+    await upsertTrace(env, rc.projectId, {
       id: traceId, name: "playground", timestamp: at, input: rc.messages, output, environment: "playground", tags: ["playground"],
       metadata: { provider: rc.providerName },
     });
-    await upsertObservation(env, {
+    await upsertObservation(env, rc.projectId, {
       id: crypto.randomUUID(), traceId, type: "generation", name: "playground-run", startTime: at, endTime: new Date(end).toISOString(),
       ...(firstTokenAt ? { completionStartTime: new Date(firstTokenAt).toISOString() } : {}),
       model, modelParameters, input: rc.messages, output,
@@ -306,6 +308,7 @@ playgroundApi.post("/playground/run", async (c) => {
     if (!req.model) throw new ValidationError("model is required (or set GATELANE_JUDGE_MODEL)");
   }
   const rc: RunContext = {
+    projectId: projectOf(c),
     providerName, adapter: conn ? conn.adapter : "mock", req, messages, trace: b.trace === true, promptName, promptVersion, body: b,
   };
   const stream = b.stream === true;

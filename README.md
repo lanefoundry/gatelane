@@ -97,6 +97,8 @@ const messages = prompt.compile({ question: "Where is my order?" });
 
 The prompt API is tested end to end with the official `@langfuse/client` 6.2.0 (create, get, compile, update labels, delete). Trace ingestion is tested with OTLP protobuf from the official OpenTelemetry serializer carrying Langfuse attributes. Any other OTLP exporter works too: send to `<worker>/v1/otel/v1/traces` with `Authorization: Bearer <token>`.
 
+Projects: one deployment serves several apps, like Langfuse projects. Each project has its own traces, scores, dashboards and alerts, and its own API keys (`pk-gl-…` / `sk-gl-…`, created on the Projects page or with `POST /v1/projects/:id/api-keys`; the secret is shown once and stored as a SHA-256 hash). Point a Langfuse SDK at the worker with the project's keys as `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY`, and set `LANGFUSE_TRACING_ENVIRONMENT` to tell production and test apart inside the project. The capture and admin tokens are instance-wide: they write to the `default` project unless the request names another with `X-Gatelane-Project`. Prompts, evaluation, LLM connections and the gate features are not project-scoped yet: project keys get 403 there (see `docs/plans/multi-project.md`).
+
 Protected labels: list a label such as `production` under Prompt automations and only `GATELANE_ADMIN_TOKEN` can set, move, remove or delete it; the capture token gets 403. The admin token works wherever the capture token does.
 
 Prompt automations: when a version is created, updated (labels moved) or deleted, gatelane POSTs Langfuse's `prompt-version` webhook payload with `x-langfuse-signature: t=<unix>,v1=<HMAC-SHA256>`, so receivers written for Langfuse verify it unchanged, or triggers a GitHub `repository_dispatch` (`event_type` `langfuse-prompt-update`, the same payload as `client_payload`). A workflow can then run tests, deploy, or commit the prompt to the repository:
@@ -582,6 +584,9 @@ Tracing and scores:
 | GET | `/v1/sessions`, `/v1/sessions/:id` | Sessions |
 | GET / POST | `/v1/scores` | Scores |
 | GET | `/v1/metrics/daily` | Daily metrics per model |
+| GET | `/v1/environments` | Environments seen in the project's traces |
+| GET / POST / PATCH / DELETE | `/v1/projects[/:id]`, `/v1/projects/:id/api-keys[/:keyId]` | Projects and their API keys (admin token) |
+| GET | `/v1/whoami` | The caller's token kind and project |
 | GET / POST | `/v1/metrics/query` (also `GET /api/public/v2/metrics?query=`) | Metrics API v2 query |
 | GET / POST / PUT / DELETE | `/v1/dashboards[/:id]` | Custom dashboards (widgets are Metrics API v2 queries) |
 | GET / POST / PATCH / DELETE | `/v1/alerts[/:id]`, `POST /v1/alerts/:id/test`, `GET /v1/alerts/:id/events`, `POST /v1/alerts/evaluate` | Alert rules (Slack incoming webhook or signed webhook; URLs encrypted), evaluated by the cron trigger |

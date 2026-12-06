@@ -11,8 +11,7 @@
  * widget: { id?, title, chartType: "line" | "bar" | "number" | "table", query }
  */
 import { Hono } from "hono";
-import type { Env } from "./types.js";
-import { requireToken } from "./tracing-api.js";
+import { projectOf, requireProject, type AppEnv } from "./auth.js";
 import { ValidationError } from "./tracing-store.js";
 import { parseQuery } from "./metrics-v2.js";
 
@@ -46,16 +45,16 @@ const toDashboard = (r: Row) => ({
   createdAt: r.created_at, updatedAt: r.updated_at,
 });
 
-export const dashboardsApi = new Hono<{ Bindings: Env }>();
-dashboardsApi.use("/dashboards", requireToken);
-dashboardsApi.use("/dashboards/*", requireToken);
+export const dashboardsApi = new Hono<AppEnv>();
+dashboardsApi.use("/dashboards", requireProject);
+dashboardsApi.use("/dashboards/*", requireProject);
 dashboardsApi.onError((err, c) => {
   if (err instanceof ValidationError || err instanceof SyntaxError) return c.json({ error: err.message }, 400);
   throw err;
 });
 
 dashboardsApi.get("/dashboards", async (c) => {
-  const { results } = await c.env.DB.prepare("SELECT * FROM dashboards ORDER BY updated_at DESC").all<Row>();
+  const { results } = await c.env.DB.prepare("SELECT * FROM dashboards WHERE project_id = ? ORDER BY updated_at DESC").bind(projectOf(c)).all<Row>();
   return c.json({ dashboards: results.map(toDashboard) });
 });
 
@@ -63,18 +62,18 @@ dashboardsApi.post("/dashboards", async (c) => {
   const b = await c.req.json<Row>();
   if (typeof b.name !== "string" || !b.name.trim()) throw new ValidationError("name is required");
   const id = crypto.randomUUID();
-  await c.env.DB.prepare("INSERT INTO dashboards (id, name, description, widgets) VALUES (?, ?, ?, ?)")
-    .bind(id, b.name.trim(), typeof b.description === "string" ? b.description : "", JSON.stringify(checkWidgets(b.widgets))).run();
+  await c.env.DB.prepare("INSERT INTO dashboards (id, name, description, widgets, project_id) VALUES (?, ?, ?, ?, ?)")
+    .bind(id, b.name.trim(), typeof b.description === "string" ? b.description : "", JSON.stringify(checkWidgets(b.widgets)), projectOf(c)).run();
   return c.json(toDashboard((await c.env.DB.prepare("SELECT * FROM dashboards WHERE id = ?").bind(id).first<Row>())!), 201);
 });
 
 dashboardsApi.get("/dashboards/:id", async (c) => {
-  const r = await c.env.DB.prepare("SELECT * FROM dashboards WHERE id = ?").bind(c.req.param("id")).first<Row>();
+  const r = await c.env.DB.prepare("SELECT * FROM dashboards WHERE id = ? AND project_id = ?").bind(c.req.param("id"), projectOf(c)).first<Row>();
   return r ? c.json(toDashboard(r)) : c.json({ error: "dashboard not found" }, 404);
 });
 
 dashboardsApi.put("/dashboards/:id", async (c) => {
-  const r = await c.env.DB.prepare("SELECT * FROM dashboards WHERE id = ?").bind(c.req.param("id")).first<Row>();
+  const r = await c.env.DB.prepare("SELECT * FROM dashboards WHERE id = ? AND project_id = ?").bind(c.req.param("id"), projectOf(c)).first<Row>();
   if (!r) return c.json({ error: "dashboard not found" }, 404);
   const b = await c.req.json<Row>();
   if (b.name !== undefined && (typeof b.name !== "string" || !b.name.trim())) throw new ValidationError("name must be a non-empty string");
@@ -90,6 +89,6 @@ dashboardsApi.put("/dashboards/:id", async (c) => {
 });
 
 dashboardsApi.delete("/dashboards/:id", async (c) => {
-  await c.env.DB.prepare("DELETE FROM dashboards WHERE id = ?").bind(c.req.param("id")).run();
+  await c.env.DB.prepare("DELETE FROM dashboards WHERE id = ? AND project_id = ?").bind(c.req.param("id"), projectOf(c)).run();
   return c.body(null, 204);
 });

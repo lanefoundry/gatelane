@@ -14,6 +14,16 @@ stamps it into every `package.json` and into the Python `pyproject.toml`.
 
 ### Added
 
+- Worker / dashboard: projects (multi-project, M1). One deployment serves
+  several apps: traces, observations, scores, sessions, users, metrics,
+  dashboards and alerts are scoped to a project, and each project gets its own
+  API keys (`pk-gl-…` / `sk-gl-…`, secret stored hashed) that Langfuse SDKs use
+  as-is. Ids stay globally unique: a write to an id owned by another project is
+  refused (409). The capture and admin tokens stay instance-wide and pick a
+  project with `X-Gatelane-Project` (default `default`, where existing data
+  lives). Routes not scoped yet refuse project keys. Dashboard: project and
+  environment switchers, Projects page (keys shown once with a ready-to-paste
+  config). Migration `0016_projects.sql`.
 - Worker: LLM tracing that accepts Langfuse's wire formats.
   - OTLP/HTTP traces in protobuf or JSON (gzip / deflate) at
     `/api/public/otel/v1/traces` and `/v1/otel/v1/traces`; batch
