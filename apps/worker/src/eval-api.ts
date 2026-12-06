@@ -24,8 +24,8 @@
 import { Hono } from "hono";
 import type { Env } from "./types.js";
 import { requireToken, s, toScoreInput } from "./tracing-api.js";
-import { ValidationError, getTrace, insertScore, normalizeScore, rowToObservation } from "./tracing-store.js";
-import { judgeCallerFromEnv, rowToEvaluator, runEvaluator } from "./online-eval.js";
+import { OBSERVATION_TYPES, ValidationError, getTrace, insertScore, normalizeScore, rowToObservation } from "./tracing-store.js";
+import { EVALUATOR_TARGETS, JUDGE_SCORE_TYPES, judgeCallerFromEnv, rowToEvaluator, runEvaluator } from "./online-eval.js";
 
 export const evalApi = new Hono<{ Bindings: Env }>();
 
@@ -271,7 +271,8 @@ evalApi.post("/score-configs", async (c) => {
   const b = await c.req.json<Row>();
   const name = requireStr(b.name, "name");
   const dataType = String(b.dataType ?? "").toUpperCase();
-  if (!["NUMERIC", "BOOLEAN", "CATEGORICAL"].includes(dataType)) throw new ValidationError("dataType must be NUMERIC, BOOLEAN or CATEGORICAL");
+  // Same set as Langfuse's ScoreConfigDataType: CORRECTION is not a config type.
+  if (!["NUMERIC", "BOOLEAN", "CATEGORICAL", "TEXT"].includes(dataType)) throw new ValidationError("dataType must be NUMERIC, BOOLEAN, CATEGORICAL or TEXT");
   const categories = Array.isArray(b.categories) ? b.categories.map(String) : null;
   if (dataType === "CATEGORICAL" && (!categories || categories.length === 0)) throw new ValidationError("CATEGORICAL config needs categories");
   const min = b.minValue == null ? null : Number(b.minValue);
@@ -450,8 +451,13 @@ function parseEvaluatorBody(b: Row, partial: boolean) {
   if (!partial || b.scoreName !== undefined) out.score_name = requireStr(b.scoreName, "scoreName");
   if (b.scoreDataType !== undefined || !partial) {
     const t = String(b.scoreDataType ?? "NUMERIC").toUpperCase();
-    if (!["NUMERIC", "BOOLEAN", "CATEGORICAL"].includes(t)) throw new ValidationError("scoreDataType must be NUMERIC, BOOLEAN or CATEGORICAL");
+    if (!(JUDGE_SCORE_TYPES as string[]).includes(t)) throw new ValidationError(`scoreDataType must be one of: ${JUDGE_SCORE_TYPES.join(", ")}`);
     out.score_data_type = t;
+  }
+  if (b.target !== undefined || !partial) {
+    const t = String(b.target ?? "trace").toLowerCase();
+    if (!(EVALUATOR_TARGETS as string[]).includes(t)) throw new ValidationError(`target must be one of: ${EVALUATOR_TARGETS.join(", ")}`);
+    out.target = t;
   }
   if (b.samplingRate !== undefined) {
     const r = Number(b.samplingRate);
@@ -470,6 +476,10 @@ function parseEvaluatorBody(b: Row, partial: boolean) {
   }
   if (b.filter !== undefined) {
     if (typeof b.filter !== "object" || b.filter === null || Array.isArray(b.filter)) throw new ValidationError("filter must be an object");
+    const f = b.filter as Row;
+    if (f.observationType !== undefined && !(OBSERVATION_TYPES as string[]).includes(String(f.observationType))) {
+      throw new ValidationError(`filter.observationType must be one of: ${OBSERVATION_TYPES.join(", ")}`);
+    }
     out.filter = JSON.stringify(b.filter);
   }
   if (b.judgeModel !== undefined) out.judge_model = s(b.judgeModel) ?? null;
@@ -521,7 +531,7 @@ evalApi.get("/evaluators/:id/jobs", async (c) => {
   ).bind(...(status ? [c.req.param("id"), status.toUpperCase()] : [c.req.param("id")])).all<Row>();
   return c.json({
     jobs: results.map((r) => ({
-      traceId: r.trace_id, status: r.status, attempts: r.attempts, scoreId: r.score_id ?? null, error: r.error ?? null, createdAt: r.created_at,
+      traceId: r.trace_id, observationId: r.observation_id || null, status: r.status, attempts: r.attempts, scoreId: r.score_id ?? null, error: r.error ?? null, createdAt: r.created_at,
     })),
   });
 });

@@ -1,11 +1,12 @@
 /**
  * Online LLM-as-judge evaluators.
  *
- * The cron trigger (and POST /v1/evaluators/:id/run) picks traces that match
- * an evaluator's filter, samples them deterministically, asks the judge model
- * to score each one and writes the result as an EVAL score. Every considered
- * trace gets an `evaluator_jobs` row, so a trace is judged at most once per
- * evaluator and skipped samples are not reconsidered.
+ * The cron trigger (and POST /v1/evaluators/:id/run) picks traces — or, for
+ * `target: "observation"`, single observations — that match an evaluator's
+ * filter, samples them deterministically, asks the judge model to score each
+ * one and writes the result as an EVAL score. Every considered object gets an
+ * `evaluator_jobs` row, so it is judged at most once per evaluator and
+ * skipped samples are not reconsidered.
  */
 import {
   AnthropicCaller,
@@ -14,26 +15,39 @@ import {
   type LLMCaller,
 } from "@lanefoundry/gatelane-engine/llm";
 import type { Env } from "./types.js";
-import { getTrace, insertScore, type ScoreDataType } from "./tracing-store.js";
+import { getTrace, insertScore, rowToObservation, type ScoreDataType } from "./tracing-store.js";
 
 export interface EvaluatorFilter {
+  /** Trace filters (apply to both targets; for observations, to the parent trace). */
   name?: string;
   tags?: string[];
   environment?: string;
   userId?: string;
   sessionId?: string;
+  /** Observation filters (target "observation" only). */
+  observationType?: string;
+  observationName?: string;
+  model?: string;
 }
+
+export type EvaluatorTarget = "trace" | "observation";
+export const EVALUATOR_TARGETS: ReadonlyArray<EvaluatorTarget> = ["trace", "observation"];
+
+/** Score types an LLM judge can produce (Langfuse: TEXT is not supported by LLM-as-a-judge). */
+export type JudgeScoreType = Extract<ScoreDataType, "NUMERIC" | "BOOLEAN" | "CATEGORICAL">;
+export const JUDGE_SCORE_TYPES: ReadonlyArray<JudgeScoreType> = ["NUMERIC", "BOOLEAN", "CATEGORICAL"];
 
 export interface Evaluator {
   id: string;
   name: string;
   enabled: boolean;
+  target: EvaluatorTarget;
   filter: EvaluatorFilter;
   samplingRate: number;
   delaySeconds: number;
   prompt: string;
   scoreName: string;
-  scoreDataType: ScoreDataType;
+  scoreDataType: JudgeScoreType;
   judgeModel: string | null;
   maxPerRun: number;
   createdAt: string;
@@ -52,12 +66,13 @@ export function rowToEvaluator(r: Row): Evaluator {
     id: String(r.id),
     name: String(r.name),
     enabled: Number(r.enabled) === 1,
+    target: r.target === "observation" ? "observation" : "trace",
     filter,
     samplingRate: Number(r.sampling_rate),
     delaySeconds: Number(r.delay_seconds),
     prompt: String(r.prompt),
     scoreName: String(r.score_name),
-    scoreDataType: String(r.score_data_type) as ScoreDataType,
+    scoreDataType: String(r.score_data_type) as JudgeScoreType,
     judgeModel: (r.judge_model as string | null) ?? null,
     maxPerRun: Number(r.max_per_run),
     createdAt: String(r.created_at),
@@ -112,19 +127,24 @@ export function judgeCallerFromEnv(env: Env): LLMCaller {
 
 const stringify = (v: unknown) => (v === null || v === undefined ? "" : typeof v === "string" ? v : JSON.stringify(v, null, 2));
 
-/** Fill {{input}}, {{output}}, {{metadata}}, {{name}}, {{tags}} in an evaluator prompt. */
-export function renderPrompt(template: string, trace: Record<string, unknown>): string {
+/**
+ * Fill {{input}}, {{output}}, {{metadata}}, {{name}}, {{tags}} in an evaluator
+ * prompt; observations also offer {{model}} and {{type}}.
+ */
+export function renderPrompt(template: string, subject: Record<string, unknown>): string {
   const vars: Record<string, string> = {
-    input: stringify(trace.input),
-    output: stringify(trace.output),
-    metadata: stringify(trace.metadata),
-    name: stringify(trace.name),
-    tags: stringify(trace.tags),
+    input: stringify(subject.input),
+    output: stringify(subject.output),
+    metadata: stringify(subject.metadata),
+    name: stringify(subject.name),
+    tags: stringify(subject.tags),
+    model: stringify(subject.model),
+    type: stringify(subject.type),
   };
   return template.replace(/\{\{\s*(\w+)\s*\}\}/g, (m, key: string) => (key in vars ? vars[key]! : m));
 }
 
-const OUTPUT_INSTRUCTIONS: Record<ScoreDataType, string> = {
+const OUTPUT_INSTRUCTIONS: Record<JudgeScoreType, string> = {
   NUMERIC: 'Respond with only a JSON object: {"score": <number between 0 and 1>, "reasoning": "<one or two sentences>"}',
   BOOLEAN: 'Respond with only a JSON object: {"score": true or false, "reasoning": "<one or two sentences>"}',
   CATEGORICAL: 'Respond with only a JSON object: {"score": "<category label>", "reasoning": "<one or two sentences>"}',
@@ -133,7 +153,7 @@ const OUTPUT_INSTRUCTIONS: Record<ScoreDataType, string> = {
 /** Pull {"score", "reasoning"} out of a judge reply, tolerating code fences and prose around it. */
 export function parseJudgeReply(
   text: string,
-  dataType: ScoreDataType,
+  dataType: JudgeScoreType,
 ): { value: number | string | boolean; reasoning: string } {
   const match = text.match(/\{[\s\S]*\}/);
   if (!match) throw new Error(`judge reply has no JSON object: ${text.slice(0, 200)}`);
@@ -160,16 +180,13 @@ export function parseJudgeReply(
   return { value: s, reasoning };
 }
 
-/** Candidate traces for an evaluator that have no job row yet. */
-async function candidateTraces(env: Env, ev: Evaluator, since: string, until: string, limit: number): Promise<string[]> {
-  const clauses = [
-    "t.timestamp >= ?",
-    "t.timestamp <= ?",
-    // New traces, plus failed ones that still have retries left (judge outages are often transient).
-    `(j.trace_id IS NULL OR (j.status = 'ERROR' AND j.attempts < ${MAX_ATTEMPTS}))`,
-  ];
-  const params: unknown[] = [ev.id, since, until];
-  const f = ev.filter;
+interface Candidate {
+  traceId: string;
+  /** '' for trace-level jobs. */
+  observationId: string;
+}
+
+function traceFilterClauses(f: EvaluatorFilter, clauses: string[], params: unknown[]) {
   if (f.name) { clauses.push("t.name = ?"); params.push(f.name); }
   if (f.environment) { clauses.push("t.environment = ?"); params.push(f.environment); }
   if (f.userId) { clauses.push("t.user_id = ?"); params.push(f.userId); }
@@ -178,28 +195,53 @@ async function candidateTraces(env: Env, ev: Evaluator, since: string, until: st
     clauses.push("EXISTS (SELECT 1 FROM json_each(t.tags) WHERE json_each.value = ?)");
     params.push(tag);
   }
-  const { results } = await env.DB.prepare(
-    `SELECT t.id FROM traces t
-     LEFT JOIN evaluator_jobs j ON j.evaluator_id = ? AND j.trace_id = t.id
-     WHERE ${clauses.join(" AND ")}
-     ORDER BY t.timestamp ASC LIMIT ?`,
-  )
-    .bind(...params, limit)
-    .all<{ id: string }>();
-  return results.map((r) => r.id);
 }
 
-/** A trace whose judge call failed is retried on later runs until this many attempts. */
+// New objects, plus failed ones that still have retries left (judge outages are often transient).
+const PENDING = (): string => `(j.trace_id IS NULL OR (j.status = 'ERROR' AND j.attempts < ${MAX_ATTEMPTS}))`;
+
+/** Candidate traces / observations for an evaluator that have no finished job yet. */
+async function candidates(env: Env, ev: Evaluator, since: string, until: string, limit: number): Promise<Candidate[]> {
+  const f = ev.filter;
+  if (ev.target === "observation") {
+    const clauses = ["o.start_time >= ?", "o.start_time <= ?", PENDING()];
+    const params: unknown[] = [ev.id, since, until];
+    if (f.observationType) { clauses.push("o.type = ?"); params.push(f.observationType); }
+    if (f.observationName) { clauses.push("o.name = ?"); params.push(f.observationName); }
+    if (f.model) { clauses.push("o.model = ?"); params.push(f.model); }
+    traceFilterClauses(f, clauses, params);
+    const { results } = await env.DB.prepare(
+      `SELECT o.id, o.trace_id FROM observations o
+       JOIN traces t ON t.id = o.trace_id
+       LEFT JOIN evaluator_jobs j ON j.evaluator_id = ? AND j.trace_id = o.trace_id AND j.observation_id = o.id
+       WHERE ${clauses.join(" AND ")}
+       ORDER BY o.start_time ASC LIMIT ?`,
+    ).bind(...params, limit).all<{ id: string; trace_id: string }>();
+    return results.map((r) => ({ traceId: r.trace_id, observationId: r.id }));
+  }
+  const clauses = ["t.timestamp >= ?", "t.timestamp <= ?", PENDING()];
+  const params: unknown[] = [ev.id, since, until];
+  traceFilterClauses(f, clauses, params);
+  const { results } = await env.DB.prepare(
+    `SELECT t.id FROM traces t
+     LEFT JOIN evaluator_jobs j ON j.evaluator_id = ? AND j.trace_id = t.id AND j.observation_id = ''
+     WHERE ${clauses.join(" AND ")}
+     ORDER BY t.timestamp ASC LIMIT ?`,
+  ).bind(...params, limit).all<{ id: string }>();
+  return results.map((r) => ({ traceId: r.id, observationId: "" }));
+}
+
+/** An object whose judge call failed is retried on later runs until this many attempts. */
 export const MAX_ATTEMPTS = 3;
 
-async function recordJob(env: Env, evaluatorId: string, traceId: string, status: string, scoreId?: string, error?: string) {
+async function recordJob(env: Env, evaluatorId: string, c: Candidate, status: string, scoreId?: string, error?: string) {
   await env.DB.prepare(
-    `INSERT INTO evaluator_jobs (evaluator_id, trace_id, status, score_id, error) VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT (evaluator_id, trace_id) DO UPDATE SET
+    `INSERT INTO evaluator_jobs (evaluator_id, trace_id, observation_id, status, score_id, error) VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (evaluator_id, trace_id, observation_id) DO UPDATE SET
        status = excluded.status, score_id = excluded.score_id, error = excluded.error,
        attempts = evaluator_jobs.attempts + 1, created_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
   )
-    .bind(evaluatorId, traceId, status, scoreId ?? null, error ?? null)
+    .bind(evaluatorId, c.traceId, c.observationId, status, scoreId ?? null, error ?? null)
     .run();
 }
 
@@ -211,8 +253,8 @@ export interface RunSummary {
 }
 
 /**
- * Run one evaluator over pending traces. `since` defaults to the evaluator's
- * creation time (new traces only); pass an earlier time to backfill.
+ * Run one evaluator over pending traces or observations. `since` defaults to
+ * the evaluator's creation time (new data only); pass an earlier time to backfill.
  */
 export async function runEvaluator(
   env: Env,
@@ -225,34 +267,35 @@ export async function runEvaluator(
   const since = opts.since ?? ev.createdAt;
   const summary: RunSummary = { evaluatorId: ev.id, scored: 0, skipped: 0, failed: 0 };
 
-  // Over-fetch so sampled-out traces don't starve the run.
-  const ids = await candidateTraces(env, ev, since, until, ev.maxPerRun * 4);
-  for (const traceId of ids) {
+  // Over-fetch so sampled-out objects don't starve the run.
+  const pending = await candidates(env, ev, since, until, ev.maxPerRun * 4);
+  for (const cand of pending) {
     if (summary.scored + summary.failed >= ev.maxPerRun) break;
     // Retries were already sampled in on their first attempt.
-    const retry = await env.DB.prepare("SELECT 1 FROM evaluator_jobs WHERE evaluator_id = ? AND trace_id = ?")
-      .bind(ev.id, traceId).first();
-    if (!retry && sampleFraction(ev.id, traceId) >= ev.samplingRate) {
-      await recordJob(env, ev.id, traceId, "SKIPPED");
+    const retry = await env.DB.prepare(
+      "SELECT 1 FROM evaluator_jobs WHERE evaluator_id = ? AND trace_id = ? AND observation_id = ?",
+    ).bind(ev.id, cand.traceId, cand.observationId).first();
+    if (!retry && sampleFraction(ev.id, cand.observationId || cand.traceId) >= ev.samplingRate) {
+      await recordJob(env, ev.id, cand, "SKIPPED");
       summary.skipped++;
       continue;
     }
     try {
-      const trace = await getTrace(env, traceId);
-      if (!trace) throw new Error("trace disappeared");
+      const subject = await loadSubject(env, cand);
       const res = await caller.call({
         candidate_ref: `judge:${ev.name}`,
         model: ev.judgeModel ?? env.GATELANE_JUDGE_MODEL ?? "",
         messages: [
           { role: "system", content: `You are an evaluator. ${OUTPUT_INSTRUCTIONS[ev.scoreDataType]}` },
-          { role: "user", content: renderPrompt(ev.prompt, trace) },
+          { role: "user", content: renderPrompt(ev.prompt, subject) },
         ],
         temperature: 0,
       });
       if (res.finish_reason === "error") throw new Error(`judge call failed: ${res.content.slice(0, 200)}`);
       const { value, reasoning } = parseJudgeReply(res.content, ev.scoreDataType);
       const scoreId = await insertScore(env, {
-        traceId,
+        traceId: cand.traceId,
+        observationId: cand.observationId || null,
         name: ev.scoreName,
         value,
         dataType: ev.scoreDataType,
@@ -261,14 +304,25 @@ export async function runEvaluator(
         author: `evaluator:${ev.name}`,
         metadata: { evaluatorId: ev.id, judgeModel: ev.judgeModel ?? env.GATELANE_JUDGE_MODEL ?? null, judgeCostUsd: res.cost_usd },
       });
-      await recordJob(env, ev.id, traceId, "COMPLETED", scoreId);
+      await recordJob(env, ev.id, cand, "COMPLETED", scoreId);
       summary.scored++;
     } catch (err) {
-      await recordJob(env, ev.id, traceId, "ERROR", undefined, err instanceof Error ? err.message : String(err));
+      await recordJob(env, ev.id, cand, "ERROR", undefined, err instanceof Error ? err.message : String(err));
       summary.failed++;
     }
   }
   return summary;
+}
+
+async function loadSubject(env: Env, c: Candidate): Promise<Record<string, unknown>> {
+  if (!c.observationId) {
+    const trace = await getTrace(env, c.traceId);
+    if (!trace) throw new Error("trace disappeared");
+    return trace;
+  }
+  const row = await env.DB.prepare("SELECT * FROM observations WHERE id = ?").bind(c.observationId).first<Row>();
+  if (!row) throw new Error("observation disappeared");
+  return rowToObservation(row);
 }
 
 /** Cron entry point: run every enabled evaluator once. */

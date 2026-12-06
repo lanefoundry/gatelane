@@ -10,6 +10,7 @@
  * plus gatelane's own export (`gatelane.span_kind`).
  */
 import type { Level, ObservationInput, ObservationType, TraceInput } from "./tracing-store.js";
+import { USAGE_ATTRIBUTE_KEYS, finalizeUsage, normalizeCost, usageFromOtelAttributes } from "./usage.js";
 import { OBSERVATION_TYPES } from "./tracing-store.js";
 
 // --- OTLP JSON shapes (subset) ----------------------------------------------
@@ -122,6 +123,10 @@ function first(attrs: Record<string, unknown>, keys: string[]): unknown {
   return undefined;
 }
 
+function asObject(v: unknown): Record<string, unknown> | undefined {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+}
+
 function toTags(v: unknown): string[] | undefined {
   if (v === undefined || v === null) return undefined;
   if (Array.isArray(v)) return v.map(String);
@@ -162,7 +167,16 @@ const OPENINFERENCE_KIND: Record<string, ObservationType> = {
   RERANKER: "retriever",
 };
 
-const MODEL_KEYS = ["langfuse.observation.model.name", "gen_ai.response.model", "gen_ai.request.model", "llm.model_name"];
+const MODEL_KEYS = ["langfuse.observation.model.name", "gen_ai.response.model", "gen_ai.request.model", "llm.model_name", "model"];
+const INPUT_KEYS = ["langfuse.observation.input", "gen_ai.prompt", "gen_ai.input.messages", "input.value", "mlflow.spanInputs", "gen_ai.tool.call.arguments"];
+const OUTPUT_KEYS = ["langfuse.observation.output", "gen_ai.completion", "gen_ai.output.messages", "output.value", "mlflow.spanOutputs", "gen_ai.tool.call.result"];
+const SESSION_KEYS = ["langfuse.session.id", "session.id", "gen_ai.conversation.id"];
+const PROMPT_NAME_KEYS = ["langfuse.observation.prompt.name", "langfuse.prompt.name"];
+const PROMPT_VERSION_KEYS = ["langfuse.observation.prompt.version", "langfuse.prompt.version"];
+/** `gen_ai.request.<param>` attributes collected as model parameters. */
+const REQUEST_PARAMS = [
+  "temperature", "max_tokens", "top_p", "top_k", "frequency_penalty", "presence_penalty", "stop_sequences", "seed", "choice.count",
+];
 
 function observationType(attrs: Record<string, unknown>, spanName: string | undefined): ObservationType {
   const explicit = str(attrs["langfuse.observation.type"]);
@@ -202,21 +216,18 @@ function contentFromEvents(events: OtlpEvent[] | undefined): { input?: unknown; 
   };
 }
 
-/** Attribute keys consumed by the mapping; everything else goes to metadata. */
+/** Attribute keys consumed by the mapping; everything else goes to metadata.attributes. */
 const CONSUMED = new Set([
-  ...MODEL_KEYS,
+  ...MODEL_KEYS, ...INPUT_KEYS, ...OUTPUT_KEYS, ...SESSION_KEYS, ...PROMPT_NAME_KEYS, ...PROMPT_VERSION_KEYS,
+  ...USAGE_ATTRIBUTE_KEYS,
+  ...REQUEST_PARAMS.map((p) => `gen_ai.request.${p}`),
   "langfuse.observation.type", "gatelane.span_kind", "openinference.span.kind",
-  "langfuse.observation.input", "langfuse.observation.output", "input.value", "output.value",
-  "gen_ai.prompt", "gen_ai.completion", "gen_ai.input.messages", "gen_ai.output.messages",
-  "gen_ai.tool.call.arguments", "gen_ai.tool.call.result",
-  "gen_ai.usage.input_tokens", "gen_ai.usage.prompt_tokens", "llm.token_count.prompt",
-  "gen_ai.usage.output_tokens", "gen_ai.usage.completion_tokens", "llm.token_count.completion",
   "gen_ai.usage.cost", "langfuse.observation.cost",
+  "langfuse.observation.usage_details", "langfuse.observation.cost_details",
   "langfuse.observation.level", "langfuse.observation.status_message",
-  "langfuse.observation.prompt.name", "langfuse.observation.prompt.version",
   "langfuse.observation.completion_start_time", "langfuse.observation.model.parameters",
-  "gen_ai.request.temperature", "gen_ai.request.max_tokens", "gen_ai.request.top_p",
-  "langfuse.trace.name", "langfuse.session.id", "session.id", "langfuse.user.id", "user.id", "enduser.id",
+  "llm.invocation_parameters",
+  "langfuse.trace.name", "langfuse.user.id", "user.id", "enduser.id",
   "langfuse.trace.tags", "langfuse.trace.input", "langfuse.trace.output", "langfuse.trace.public",
   "langfuse.release", "langfuse.version", "langfuse.environment", "deployment.environment",
   "deployment.environment.name",
@@ -226,6 +237,7 @@ const CONSUMED = new Set([
 function isConsumed(key: string): boolean {
   return (
     CONSUMED.has(key) ||
+    key.startsWith("llm.invocation_parameters.") ||
     key.startsWith("langfuse.trace.metadata.") ||
     key.startsWith("langfuse.observation.metadata.") ||
     key.startsWith("langfuse.metadata.")
@@ -269,39 +281,48 @@ export function mapOtlpTraces(body: OtlpTraceRequest): OtlpMapResult {
         if (!traceId || !spanId) continue;
         const parentId = normalizeId(span.parentSpanId);
         const attrs = attrsToObject(span.attributes);
-        const startTime = nanosToIso(span.startTimeUnixNano) ?? new Date().toISOString();
-        const endTime = nanosToIso(span.endTimeUnixNano);
+        // Langfuse fills a missing start or end from the other; both missing → ingest time.
+        const rawStart = nanosToIso(span.startTimeUnixNano);
+        const rawEnd = nanosToIso(span.endTimeUnixNano);
+        const startTime = rawStart ?? rawEnd ?? new Date().toISOString();
+        const endTime = rawEnd ?? (rawStart ? undefined : startTime);
         const environment = str(first(attrs, ["langfuse.environment", "deployment.environment.name", "deployment.environment"])) ?? resEnv;
 
         const fromEvents = contentFromEvents(span.events);
-        const input = maybeJson(
-          first(attrs, ["langfuse.observation.input", "input.value", "gen_ai.input.messages", "gen_ai.tool.call.arguments", "gen_ai.prompt"]),
-        ) ?? fromEvents.input;
-        const output = maybeJson(
-          first(attrs, ["langfuse.observation.output", "output.value", "gen_ai.output.messages", "gen_ai.tool.call.result", "gen_ai.completion"]),
-        ) ?? fromEvents.output;
+        const input = maybeJson(first(attrs, INPUT_KEYS)) ?? fromEvents.input;
+        const output = maybeJson(first(attrs, OUTPUT_KEYS)) ?? fromEvents.output;
 
         const statusCode = span.status?.code;
         const isError = statusCode === 2 || statusCode === "STATUS_CODE_ERROR";
         const explicitLevel = str(attrs["langfuse.observation.level"]) as Level | undefined;
 
         const modelParams =
-          (maybeJson(attrs["langfuse.observation.model.parameters"]) as Record<string, unknown> | undefined) ??
+          asObject(maybeJson(attrs["langfuse.observation.model.parameters"])) ??
+          asObject(maybeJson(attrs["llm.invocation_parameters"])) ??
+          prefixed(attrs, "llm.invocation_parameters.") ??
           (() => {
             const p: Record<string, unknown> = {};
-            if (attrs["gen_ai.request.temperature"] !== undefined) p.temperature = attrs["gen_ai.request.temperature"];
-            if (attrs["gen_ai.request.max_tokens"] !== undefined) p.max_tokens = attrs["gen_ai.request.max_tokens"];
-            if (attrs["gen_ai.request.top_p"] !== undefined) p.top_p = attrs["gen_ai.request.top_p"];
+            for (const k of REQUEST_PARAMS) if (attrs[`gen_ai.request.${k}`] !== undefined) p[k] = attrs[`gen_ai.request.${k}`];
             return Object.keys(p).length ? p : undefined;
           })();
 
+        // Usage: explicit Langfuse buckets win; otherwise derive from GenAI / OpenInference counts.
+        const explicitUsage = asObject(maybeJson(attrs["langfuse.observation.usage_details"]));
+        const usage = explicitUsage ? finalizeUsage(explicitUsage) : usageFromOtelAttributes((keys) => first(attrs, keys));
+        const cost = normalizeCost(asObject(maybeJson(attrs["langfuse.observation.cost_details"])));
+        const flatCost = num(first(attrs, ["langfuse.observation.cost", "gen_ai.usage.cost"]));
+
+        // Metadata layout follows Langfuse: langfuse.*.metadata.* at the top level,
+        // unmapped span attributes under `attributes`, resource attributes under
+        // `resourceAttributes`, the instrumentation scope under `scope`.
+        const unmapped: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(attrs)) if (!isConsumed(k)) unmapped[k] = v;
         const metadata: Record<string, unknown> = {
           ...prefixed(attrs, "langfuse.observation.metadata."),
+          ...(Object.keys(unmapped).length ? { attributes: unmapped } : {}),
+          ...(Object.keys(resource).length ? { resourceAttributes: resource } : {}),
+          ...(ss.scope?.name ? { scope: { name: ss.scope.name, ...(ss.scope.version ? { version: ss.scope.version } : {}) } } : {}),
         };
-        for (const [k, v] of Object.entries(attrs)) if (!isConsumed(k)) metadata[k] = v;
-        if (ss.scope?.name) metadata["otel.scope.name"] = ss.scope.name;
-        if (resource["service.name"]) metadata["service.name"] = resource["service.name"];
-        metadata["otel.span.name"] = span.name;
 
         observations.push({
           id: spanId,
@@ -319,11 +340,13 @@ export function mapOtlpTraces(body: OtlpTraceRequest): OtlpMapResult {
           metadata,
           level: explicitLevel ?? (isError ? "ERROR" : "DEFAULT"),
           statusMessage: str(attrs["langfuse.observation.status_message"]) ?? str(span.status?.message) ?? null,
-          tokensIn: num(first(attrs, ["gen_ai.usage.input_tokens", "gen_ai.usage.prompt_tokens", "llm.token_count.prompt"])) ?? null,
-          tokensOut: num(first(attrs, ["gen_ai.usage.output_tokens", "gen_ai.usage.completion_tokens", "llm.token_count.completion"])) ?? null,
-          costUsd: num(first(attrs, ["langfuse.observation.cost", "gen_ai.usage.cost"])) ?? null,
-          promptName: str(attrs["langfuse.observation.prompt.name"]) ?? null,
-          promptVersion: num(attrs["langfuse.observation.prompt.version"]) ?? null,
+          tokensIn: usage.tokensIn,
+          tokensOut: usage.tokensOut,
+          usageDetails: usage.details,
+          costDetails: cost.details ?? (flatCost !== undefined ? { total: flatCost } : null),
+          costUsd: cost.total ?? flatCost ?? null,
+          promptName: str(first(attrs, PROMPT_NAME_KEYS)) ?? null,
+          promptVersion: num(first(attrs, PROMPT_VERSION_KEYS)) ?? null,
           environment: environment ?? null,
         });
 
@@ -337,7 +360,7 @@ export function mapOtlpTraces(body: OtlpTraceRequest): OtlpMapResult {
           id: traceId,
           name: str(attrs["langfuse.trace.name"]) ?? (isRoot ? span.name : undefined),
           userId: str(first(attrs, ["langfuse.user.id", "user.id", "enduser.id"])),
-          sessionId: str(first(attrs, ["langfuse.session.id", "session.id"])),
+          sessionId: str(first(attrs, SESSION_KEYS)),
           tags: toTags(attrs["langfuse.trace.tags"]),
           metadata: Object.keys(traceMeta).length ? traceMeta : undefined,
           input: maybeJson(attrs["langfuse.trace.input"]) ?? (isRoot ? input : undefined),

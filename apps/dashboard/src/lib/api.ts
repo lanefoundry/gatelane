@@ -95,7 +95,8 @@ export interface Score {
   sessionId: string | null;
   name: string;
   value: number | string | null;
-  dataType: "NUMERIC" | "CATEGORICAL" | "BOOLEAN";
+  stringValue?: string | null;
+  dataType: "NUMERIC" | "CATEGORICAL" | "BOOLEAN" | "TEXT" | "CORRECTION";
   source: "API" | "EVAL" | "ANNOTATION";
   comment: string | null;
   author: string | null;
@@ -119,6 +120,9 @@ export interface Observation {
   level: "DEBUG" | "DEFAULT" | "WARNING" | "ERROR";
   statusMessage: string | null;
   usage: Usage;
+  /** Langfuse-style buckets, e.g. { input, input_cache_read, output, output_reasoning, total }. */
+  usageDetails: Record<string, number> | null;
+  costDetails: Record<string, number> | null;
   costUsd: number | null;
   promptName: string | null;
   promptVersion: number | null;
@@ -284,11 +288,15 @@ export const completeItem = (queueId: string, itemId: string, body: { author: st
   sendJson<{ scoreIds: string[] }>("POST", `/v1/annotation-queues/${encodeURIComponent(queueId)}/items/${encodeURIComponent(itemId)}/complete`, body);
 
 export interface Evaluator {
-  id: string; name: string; enabled: boolean; filter: { name?: string; tags?: string[]; environment?: string };
-  samplingRate: number; delaySeconds: number; prompt: string; scoreName: string; scoreDataType: Score["dataType"];
+  id: string; name: string; enabled: boolean; target: "trace" | "observation";
+  filter: { name?: string; tags?: string[]; environment?: string; observationType?: string; observationName?: string; model?: string };
+  samplingRate: number; delaySeconds: number; prompt: string; scoreName: string; scoreDataType: JudgeScoreType;
   judgeModel: string | null; maxPerRun: number; completed: number; errors: number; [k: string]: unknown;
 }
-export interface EvaluatorJob { traceId: string; status: string; scoreId: string | null; error: string | null; createdAt: string; [k: string]: unknown }
+/** Score types an LLM judge can produce. */
+export type JudgeScoreType = "NUMERIC" | "BOOLEAN" | "CATEGORICAL";
+export const OBSERVATION_TYPES = ["generation", "span", "event", "tool", "agent", "retriever", "guardrail", "chain", "embedding", "evaluator"];
+export interface EvaluatorJob { traceId: string; observationId: string | null; status: string; scoreId: string | null; error: string | null; createdAt: string; [k: string]: unknown }
 export const getEvaluators = () => fetchJson<{ evaluators: Evaluator[] }>("/v1/evaluators");
 export const createEvaluator = (body: Partial<Evaluator>) => sendJson<{ id: string }>("POST", "/v1/evaluators", body);
 export const updateEvaluator = (id: string, body: Partial<Evaluator>) => sendJson<{ id: string }>("PATCH", `/v1/evaluators/${encodeURIComponent(id)}`, body);

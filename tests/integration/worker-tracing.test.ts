@@ -200,7 +200,10 @@ describe("OTLP", () => {
     });
     const [root, gen, tool] = observations;
     expect(root).toMatchObject({ type: "span", parentObservationId: null });
-    expect(root!.metadata).toMatchObject({ "custom.flag": true, "service.name": "my-agent" });
+    expect(root!.metadata).toMatchObject({
+      attributes: { "custom.flag": true },
+      resourceAttributes: { "service.name": "my-agent" },
+    });
     expect(gen).toMatchObject({
       type: "generation", model: "gpt-5", tokensIn: 120, tokensOut: 30,
       modelParameters: { temperature: 0.2 }, input: "weather?", output: "sunny",
@@ -243,8 +246,71 @@ describe("OTLP", () => {
       }] }] }],
     });
     expect(observations[0]).toMatchObject({ type: "tool", input: { city: "Taipei" }, output: { temp: 21 } });
-    expect(observations[0]!.metadata).toMatchObject({ "gen_ai.tool.name": "get_weather" });
-    expect(observations[0]!.metadata).not.toHaveProperty("gen_ai.tool.call.arguments");
+    expect(observations[0]!.metadata).toMatchObject({ attributes: { "gen_ai.tool.name": "get_weather" } });
+    expect(observations[0]!.metadata!.attributes).not.toHaveProperty("gen_ai.tool.call.arguments");
+  });
+
+  it("splits cache and reasoning tokens into usage details and maps more conventions", () => {
+    const span = (id: string, attributes: Array<{ key: string; value: Record<string, unknown> }>, extra: Record<string, unknown> = {}) => ({
+      traceId, spanId: id, name: `span-${id}`, attributes, ...extra,
+    });
+    const sv = (v: string) => ({ stringValue: v });
+    const iv = (v: number) => ({ intValue: String(v) });
+    const { traces, observations } = mapOtlpTraces({
+      resourceSpans: [{ scopeSpans: [{ scope: { name: "my.scope", version: "1.2" }, spans: [
+        span("4444444444444444", [
+          { key: "gen_ai.request.model", value: sv("claude-sonnet-4-5") },
+          { key: "gen_ai.usage.input_tokens", value: iv(18000) },
+          { key: "gen_ai.usage.cache_read.input_tokens", value: iv(17000) },
+          { key: "gen_ai.usage.output_tokens", value: iv(500) },
+          { key: "gen_ai.usage.reasoning.output_tokens", value: iv(200) },
+          { key: "gen_ai.conversation.id", value: sv("conv-1") },
+          { key: "langfuse.prompt.name", value: sv("support-answer") },
+          { key: "langfuse.prompt.version", value: iv(3) },
+          { key: "gen_ai.request.seed", value: iv(7) },
+        ], { startTimeUnixNano: ns("2026-12-02T10:00:00.000Z") }),
+        span("5555555555555555", [
+          { key: "langfuse.observation.type", value: sv("evaluator") },
+          { key: "langfuse.observation.usage_details", value: sv('{"input": 10, "output": 4, "output_audio": 2}') },
+          { key: "langfuse.observation.cost_details", value: sv('{"input": 0.001, "output": 0.002}') },
+          { key: "mlflow.spanInputs", value: sv('{"q": 1}') },
+          { key: "mlflow.spanOutputs", value: sv("ok") },
+          { key: "llm.invocation_parameters", value: sv('{"temperature": 0.5}') },
+        ], { endTimeUnixNano: ns("2026-12-02T10:00:05.000Z") }),
+      ] }] }],
+    });
+    const [gen, ev] = observations;
+    expect(gen).toMatchObject({
+      type: "generation", tokensIn: 18000, tokensOut: 500,
+      usageDetails: { input: 1000, input_cache_read: 17000, output: 300, output_reasoning: 200, total: 18500 },
+      promptName: "support-answer", promptVersion: 3, modelParameters: { seed: 7 },
+    });
+    expect(gen!.metadata).toMatchObject({ scope: { name: "my.scope", version: "1.2" } });
+    expect(gen!.metadata).not.toHaveProperty("attributes");
+    expect(traces[0]).toMatchObject({ sessionId: "conv-1" });
+
+    expect(ev).toMatchObject({
+      type: "evaluator", tokensIn: 10, tokensOut: 6, usageDetails: { input: 10, output: 4, output_audio: 2, total: 16 },
+      costUsd: 0.003, input: { q: 1 }, output: "ok", modelParameters: { temperature: 0.5 },
+      // Missing start time is filled from the end time.
+      startTime: "2026-12-02T10:00:05.000Z", endTime: "2026-12-02T10:00:05.000Z",
+    });
+    expect(ev!.costDetails!.total).toBeCloseTo(0.003);
+  });
+
+  it("stores usage and cost details from the ingestion API, including the OpenAI usage schema", async () => {
+    await call("POST", "/v1/ingestion", { batch: [
+      { id: "u1", type: "generation-create", body: { id: "g-openai", traceId: "t-u", model: "gpt-4o", startTime: "2026-12-01T00:00:00.000Z",
+        usage: { prompt_tokens: 1000, completion_tokens: 300, total_tokens: 1300, prompt_tokens_details: { cached_tokens: 800 }, completion_tokens_details: { reasoning_tokens: 100 } } } },
+      { id: "u2", type: "generation-create", body: { id: "g-flat", traceId: "t-u", model: "custom", startTime: "2026-12-01T00:00:01.000Z",
+        usageDetails: { input: 5, output: 7 }, costDetails: { input: 0.01, output: 0.02, total: 0.05 } } },
+    ] });
+    const obs = (await call("GET", "/v1/traces/t-u")).json.observations as Json[];
+    const oa = obs.find((o) => o.id === "g-openai");
+    expect(oa.usageDetails).toEqual({ input: 200, input_cached_tokens: 800, output: 200, output_reasoning_tokens: 100, total: 1300 });
+    expect(oa.usage).toMatchObject({ input: 1000, output: 300 });
+    const flat = obs.find((o) => o.id === "g-flat");
+    expect(flat).toMatchObject({ usageDetails: { input: 5, output: 7, total: 12 }, costDetails: { total: 0.05 }, costUsd: 0.05 });
   });
 
   it("classifies NeMo Guardrails rail spans as guardrail observations", () => {
@@ -260,7 +326,7 @@ describe("OTLP", () => {
       }] }] }],
     });
     expect(observations[0]).toMatchObject({ type: "guardrail" });
-    expect(observations[0]!.metadata).toMatchObject({ "rail.name": "self check input", "rail.stop": true });
+    expect(observations[0]!.metadata).toMatchObject({ attributes: { "rail.name": "self check input", "rail.stop": true } });
   });
 
 });

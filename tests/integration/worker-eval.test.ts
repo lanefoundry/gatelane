@@ -172,6 +172,31 @@ describe("score configs and annotation queues", () => {
   });
 });
 
+describe("TEXT and CORRECTION scores", () => {
+  it("validates TEXT length, allows TEXT configs, and keeps one correction per target", async () => {
+    await seedTraces();
+    const text = await call("POST", "/v1/scores", { traceId: "t1", name: "note", value: "tone is too formal", dataType: "TEXT" });
+    expect(text.status).toBe(201);
+    expect((await call("POST", "/v1/scores", { traceId: "t1", name: "note", value: "", dataType: "TEXT" })).status).toBe(400);
+    expect((await call("POST", "/v1/scores", { traceId: "t1", name: "note", value: "x".repeat(501), dataType: "TEXT" })).status).toBe(400);
+    expect((await call("POST", "/v1/scores", { traceId: "t1", name: "note", value: 1, dataType: "BOGUS" })).status).toBe(400);
+
+    expect((await call("POST", "/v1/score-configs", { name: "notes", dataType: "TEXT" })).status).toBe(201);
+    expect((await call("POST", "/v1/score-configs", { name: "fix", dataType: "CORRECTION" })).status).toBe(400);
+
+    // Corrections: one per trace / observation; a later one replaces the earlier.
+    expect((await call("POST", "/v1/scores", { sessionId: "s", name: "output", value: "x", dataType: "CORRECTION" })).status).toBe(400);
+    await call("POST", "/v1/scores", { traceId: "t1", observationId: "g1", name: "output", value: "Your order shipped on Monday.", dataType: "CORRECTION" });
+    await call("POST", "/v1/scores", { traceId: "t1", observationId: "g1", name: "output", value: { answer: "shipped Monday" }, dataType: "CORRECTION" });
+    await call("POST", "/v1/scores", { traceId: "t1", name: "output", value: "trace-level fix", dataType: "CORRECTION" });
+    const scores = (await call("GET", "/v1/traces/t1")).json.scores as Json[];
+    const corrections = scores.filter((x) => x.dataType === "CORRECTION");
+    expect(corrections).toHaveLength(2);
+    expect(corrections.find((x) => x.observationId === "g1")).toMatchObject({ value: '{"answer":"shipped Monday"}' });
+    expect(scores.find((x) => x.dataType === "TEXT")).toMatchObject({ value: "tone is too formal", stringValue: "tone is too formal" });
+  });
+});
+
 describe("online evaluators", () => {
   const prompt = "Is this answer helpful?\nQuestion: {{input}}\nAnswer: {{output}}";
 
@@ -255,6 +280,40 @@ describe("online evaluators", () => {
     expect(run.json).toMatchObject({ scored: 0, failed: 3 });
     expect((await call("PATCH", `/v1/evaluators/${ev.id}`, { enabled: false })).status).toBe(200);
     expect((await call("GET", "/v1/evaluators")).json.evaluators[0]).toMatchObject({ enabled: false, errors: 3 });
+  });
+
+  it("evaluates single observations (observation-level target) with type and model filters", async () => {
+    await seedTraces();
+    await call("POST", "/v1/ingestion", {
+      batch: [
+        { type: "generation-create", body: { id: "g2", traceId: "t2", model: "gpt-4o-mini", startTime: "2026-12-01T00:01:00Z", input: "refund?", output: "sure" } },
+        { type: "span-create", body: { id: "s1", traceId: "t1", name: "lookup", startTime: "2026-12-01T00:00:00Z", input: "order 1", output: "found" } },
+      ],
+    });
+    expect((await call("POST", "/v1/evaluators", { name: "bad", prompt, scoreName: "x", target: "span" })).status).toBe(400);
+    expect((await call("POST", "/v1/evaluators", { name: "bad", prompt, scoreName: "x", target: "observation", filter: { observationType: "llm" } })).status).toBe(400);
+    expect((await call("POST", "/v1/evaluators", { name: "bad", prompt, scoreName: "x", scoreDataType: "TEXT" })).status).toBe(400);
+
+    const ev = await createEvaluator({
+      name: "gen-quality", target: "observation", prompt: "Model {{model}} ({{type}}) answered {{output}} to {{input}}",
+      filter: { observationType: "generation", model: "gpt-4o" },
+    });
+    expect(ev.target).toBe("observation");
+    const judge = new FakeJudge(() => '{"score": 0.7, "reasoning": "fine"}');
+    expect(await runEvaluator(env as never, ev, judge, { since: "2026-01-01T00:00:00Z" })).toMatchObject({ scored: 1, failed: 0 });
+    expect(judge.requests[0]!.messages[1]!.content).toBe('Model gpt-4o (generation) answered shipped to [\n  {\n    "role": "user",\n    "content": "where is my order?"\n  }\n]');
+
+    const score = (await call("GET", "/v1/scores?name=helpfulness")).json.scores[0];
+    expect(score).toMatchObject({ traceId: "t1", observationId: "g1", value: 0.7, source: "EVAL" });
+    const jobs = (await call("GET", `/v1/evaluators/${ev.id}/jobs`)).json.jobs;
+    expect(jobs).toEqual([expect.objectContaining({ traceId: "t1", observationId: "g1", status: "COMPLETED" })]);
+    // Done once: a second run finds nothing new.
+    expect(await runEvaluator(env as never, ev, judge, { since: "2026-01-01T00:00:00Z" })).toMatchObject({ scored: 0, skipped: 0 });
+
+    // Trace-level jobs and observation-level jobs for the same trace do not collide.
+    const traceEv = await createEvaluator({ name: "trace-level", filter: { name: "support", tags: ["prod"] } });
+    expect(await runEvaluator(env as never, traceEv, judge, { since: "2026-01-01T00:00:00Z" })).toMatchObject({ scored: 1 });
+    expect((await call("GET", `/v1/evaluators/${traceEv.id}/jobs`)).json.jobs[0]).toMatchObject({ traceId: "t1", observationId: null });
   });
 
   it("parses judge replies by type and renders prompt variables", () => {

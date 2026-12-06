@@ -38,6 +38,7 @@ import {
 } from "./tracing-store.js";
 import { mapOtlpTraces, type OtlpTraceRequest } from "./otlp.js";
 import { decodeOtlpTraceRequest } from "./otlp-protobuf.js";
+import { normalizeCost, normalizeUsage } from "./usage.js";
 
 export const tracingApi = new Hono<{ Bindings: Env }>();
 
@@ -116,8 +117,11 @@ function toTraceInput(b: Record<string, unknown>, ts?: string): TraceInput {
 function toObservationInput(b: Record<string, unknown>, type: ObservationType | undefined): ObservationInput {
   if (!b.id) throw new ValidationError("observation body.id is required");
   if (!b.traceId) throw new ValidationError("observation body.traceId is required");
-  const usage = (obj(b.usageDetails) ?? obj(b.usage)) ?? undefined;
-  const cost = obj(b.costDetails) ?? undefined;
+  const rawUsage = obj(b.usageDetails) ?? obj(b.usage);
+  const usage = normalizeUsage(rawUsage);
+  const cost = normalizeCost(obj(b.costDetails));
+  // Legacy `usage` may carry cost fields (Langfuse v2 SDKs).
+  const legacyCost = n(rawUsage?.totalCost);
   const bodyType = s(b.type)?.toLowerCase();
   const resolvedType =
     type ?? (bodyType && (OBSERVATION_TYPES as string[]).includes(bodyType) ? (bodyType as ObservationType) : undefined);
@@ -137,9 +141,11 @@ function toObservationInput(b: Record<string, unknown>, type: ObservationType | 
     metadata: obj(b.metadata),
     level: s(b.level)?.toUpperCase() as Level | undefined,
     statusMessage: s(b.statusMessage),
-    tokensIn: n(usage?.input ?? usage?.promptTokens ?? usage?.prompt_tokens),
-    tokensOut: n(usage?.output ?? usage?.completionTokens ?? usage?.completion_tokens),
-    costUsd: n(b.totalCost ?? cost?.total ?? usage?.totalCost),
+    tokensIn: rawUsage ? usage.tokensIn : undefined,
+    tokensOut: rawUsage ? usage.tokensOut : undefined,
+    usageDetails: rawUsage ? usage.details : undefined,
+    costDetails: cost.details ?? undefined,
+    costUsd: n(b.totalCost) ?? cost.total ?? legacyCost,
     promptName: s(b.promptName),
     promptVersion: n(b.promptVersion),
     environment: s(b.environment),
@@ -149,14 +155,22 @@ function toObservationInput(b: Record<string, unknown>, type: ObservationType | 
 export function toScoreInput(b: Record<string, unknown>): ScoreInput {
   if (!b.name) throw new ValidationError("score body.name is required");
   const v = b.value;
+  const dataType = s(b.dataType)?.toUpperCase() as ScoreInput["dataType"];
+  // A corrected output may be structured (Langfuse's JSON mode); store it as JSON text.
+  const value =
+    typeof v === "number" || typeof v === "string" || typeof v === "boolean"
+      ? v
+      : dataType === "CORRECTION" && v !== null && v !== undefined
+        ? JSON.stringify(v)
+        : null;
   return {
     id: s(b.id),
     traceId: s(b.traceId),
     observationId: s(b.observationId),
     sessionId: s(b.sessionId),
     name: String(b.name),
-    value: typeof v === "number" || typeof v === "string" || typeof v === "boolean" ? v : null,
-    dataType: s(b.dataType)?.toUpperCase() as ScoreInput["dataType"],
+    value,
+    dataType,
     source: s(b.source)?.toUpperCase() as ScoreInput["source"],
     comment: s(b.comment),
     author: s(b.author),

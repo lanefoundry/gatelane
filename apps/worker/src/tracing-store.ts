@@ -17,14 +17,18 @@ export type ObservationType =
   | "retriever"
   | "guardrail"
   | "chain"
-  | "embedding";
+  | "embedding"
+  | "evaluator";
 
 export const OBSERVATION_TYPES: ReadonlyArray<ObservationType> = [
-  "span", "generation", "event", "tool", "agent", "retriever", "guardrail", "chain", "embedding",
+  "span", "generation", "event", "tool", "agent", "retriever", "guardrail", "chain", "embedding", "evaluator",
 ];
 
 export type Level = "DEBUG" | "DEFAULT" | "WARNING" | "ERROR";
-export type ScoreDataType = "NUMERIC" | "CATEGORICAL" | "BOOLEAN";
+export type ScoreDataType = "NUMERIC" | "CATEGORICAL" | "BOOLEAN" | "TEXT" | "CORRECTION";
+export const SCORE_DATA_TYPES: ReadonlyArray<ScoreDataType> = ["NUMERIC", "CATEGORICAL", "BOOLEAN", "TEXT", "CORRECTION"];
+/** TEXT scores hold 1–500 characters (Langfuse limit). */
+export const TEXT_SCORE_MAX = 500;
 export type ScoreSource = "API" | "EVAL" | "ANNOTATION";
 
 export interface TraceInput {
@@ -61,6 +65,9 @@ export interface ObservationInput {
   tokensIn?: number | null;
   tokensOut?: number | null;
   costUsd?: number | null;
+  /** Langfuse-style usage buckets (see usage.ts); tokensIn/tokensOut are derived when absent. */
+  usageDetails?: Record<string, number> | null;
+  costDetails?: Record<string, number> | null;
   promptName?: string | null;
   promptVersion?: number | null;
   environment?: string | null;
@@ -175,6 +182,8 @@ export async function upsertObservation(env: Env, o: ObservationInput): Promise<
     pick(next, (prev?.[col] as T | null | undefined) ?? null);
 
   const model = p(o.model, "model");
+  const usageDetails = p(toJson(o.usageDetails), "usage_details");
+  const costDetails = p(toJson(o.costDetails), "cost_details");
   const tokensIn = p(o.tokensIn, "tokens_in");
   const tokensOut = p(o.tokensOut, "tokens_out");
   let costUsd = p(o.costUsd, "cost_usd");
@@ -184,9 +193,9 @@ export async function upsertObservation(env: Env, o: ObservationInput): Promise<
     `INSERT OR REPLACE INTO observations
       (id, trace_id, parent_observation_id, type, name, start_time, end_time, completion_start_time,
        model, model_parameters, input, output, metadata, level, status_message,
-       tokens_in, tokens_out, cost_usd, prompt_name, prompt_version, environment,
+       tokens_in, tokens_out, cost_usd, usage_details, cost_details, prompt_name, prompt_version, environment,
        created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
       o.id,
@@ -207,6 +216,8 @@ export async function upsertObservation(env: Env, o: ObservationInput): Promise<
       tokensIn,
       tokensOut,
       costUsd,
+      usageDetails,
+      costDetails,
       p(o.promptName, "prompt_name"),
       p(o.promptVersion, "prompt_version"),
       o.environment ?? (prev?.environment as string | undefined) ?? "default",
@@ -231,6 +242,9 @@ export async function normalizeScore(
   let stringValue: string | null = null;
   let dataType: ScoreDataType = s.dataType ?? "NUMERIC";
 
+  if (!SCORE_DATA_TYPES.includes(dataType)) {
+    throw new ValidationError(`dataType must be one of: ${SCORE_DATA_TYPES.join(", ")}`);
+  }
   if (typeof s.value === "boolean") {
     value = s.value ? 1 : 0;
     dataType = s.dataType ?? "BOOLEAN";
@@ -239,6 +253,15 @@ export async function normalizeScore(
     dataType = s.dataType ?? "CATEGORICAL";
   } else if (typeof s.value === "number") {
     value = s.value;
+  }
+  if (dataType === "TEXT") {
+    if (stringValue === null || stringValue.length < 1 || stringValue.length > TEXT_SCORE_MAX) {
+      throw new ValidationError(`TEXT score needs a string value of 1-${TEXT_SCORE_MAX} characters`);
+    }
+  }
+  if (dataType === "CORRECTION") {
+    if (stringValue === null) throw new ValidationError("CORRECTION score needs the corrected output as value");
+    if (!s.traceId) throw new ValidationError("CORRECTION score needs traceId (and observationId for an observation)");
   }
   if (dataType === "NUMERIC" && value === null) {
     throw new ValidationError("NUMERIC score needs a numeric value");
@@ -269,7 +292,15 @@ export async function normalizeScore(
 
 export async function insertScore(env: Env, s: ScoreInput): Promise<string> {
   const { value, stringValue, dataType } = await normalizeScore(env, s);
-  const id = s.id ?? crypto.randomUUID();
+  let id = s.id ?? crypto.randomUUID();
+  if (dataType === "CORRECTION") {
+    // One corrected output per trace / observation: a new one replaces the old.
+    const prev = await env.DB.prepare(
+      "SELECT id FROM scores WHERE data_type = 'CORRECTION' AND trace_id = ? AND COALESCE(observation_id, '') = ?",
+    ).bind(s.traceId, s.observationId ?? "").first<{ id: string }>();
+    if (prev && !s.id) id = prev.id;
+    else if (prev && prev.id !== s.id) await env.DB.prepare("DELETE FROM scores WHERE id = ?").bind(prev.id).run();
+  }
   const timestamp = s.timestamp ?? nowIso();
   if (s.traceId) await ensureTrace(env, s.traceId, timestamp);
 
@@ -353,6 +384,8 @@ export function rowToObservation(r: Row): Record<string, unknown> {
           ? null
           : Number(r.tokens_in ?? 0) + Number(r.tokens_out ?? 0),
     },
+    usageDetails: parseJson(r.usage_details) ?? null,
+    costDetails: parseJson(r.cost_details) ?? null,
     costUsd: r.cost_usd ?? null,
     promptName: r.prompt_name ?? null,
     promptVersion: r.prompt_version ?? null,
@@ -368,7 +401,8 @@ export function rowToScore(r: Row): Record<string, unknown> {
     observationId: r.observation_id ?? null,
     sessionId: r.session_id ?? null,
     name: r.name,
-    value: dataType === "CATEGORICAL" ? r.string_value : r.value,
+    value: dataType === "CATEGORICAL" || dataType === "TEXT" || dataType === "CORRECTION" ? r.string_value : r.value,
+    stringValue: r.string_value ?? (dataType === "BOOLEAN" && r.value != null ? (Number(r.value) === 1 ? "True" : "False") : null),
     dataType,
     source: r.source,
     comment: r.comment ?? null,

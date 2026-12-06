@@ -18,7 +18,9 @@ export function ScoreForm({ target, invalidate }: {
     mutationFn: () => {
       const parsed =
         dataType === "NUMERIC" ? Number(value) : dataType === "BOOLEAN" ? value === "true" : value;
-      return createScore({ ...target, name: name.trim(), value: parsed, dataType, source: "ANNOTATION", comment: comment || undefined });
+      // Langfuse stores corrections as a score named "output".
+      const scoreName = dataType === "CORRECTION" ? "output" : name.trim();
+      return createScore({ ...target, name: scoreName, value: parsed, dataType, source: "ANNOTATION", comment: comment || undefined });
     },
     onSuccess: () => {
       setValue("");
@@ -27,18 +29,21 @@ export function ScoreForm({ target, invalidate }: {
     },
   });
 
-  const valid = name.trim() !== "" && value !== "" && (dataType !== "NUMERIC" || Number.isFinite(Number(value)));
+  const valid = (dataType === "CORRECTION" || name.trim() !== "") && value !== "" && (dataType !== "NUMERIC" || Number.isFinite(Number(value)));
 
   return (
     <form
       style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}
       onSubmit={(e) => { e.preventDefault(); if (valid) mutation.mutate(); }}
     >
-      <input aria-label="Score name" placeholder="name" value={name} onChange={(e) => setName(e.target.value)} style={{ ...inputStyle, width: 120 }} />
+      <input aria-label="Score name" placeholder={dataType === "CORRECTION" ? "output" : "name"} disabled={dataType === "CORRECTION"}
+        value={dataType === "CORRECTION" ? "" : name} onChange={(e) => setName(e.target.value)} style={{ ...inputStyle, width: 120 }} />
       <select aria-label="Score type" value={dataType} onChange={(e) => { setDataType(e.target.value as Score["dataType"]); setValue(""); }} style={inputStyle}>
         <option value="NUMERIC">numeric</option>
         <option value="BOOLEAN">boolean</option>
         <option value="CATEGORICAL">categorical</option>
+        <option value="TEXT">text</option>
+        <option value="CORRECTION">corrected output</option>
       </select>
       {dataType === "BOOLEAN" ? (
         <select aria-label="Score value" value={value} onChange={(e) => setValue(e.target.value)} style={inputStyle}>
@@ -46,6 +51,10 @@ export function ScoreForm({ target, invalidate }: {
           <option value="true">true</option>
           <option value="false">false</option>
         </select>
+      ) : dataType === "TEXT" || dataType === "CORRECTION" ? (
+        <textarea aria-label="Score value" rows={2} maxLength={dataType === "TEXT" ? 500 : undefined}
+          placeholder={dataType === "TEXT" ? "note (max 500 characters)" : "the output it should have produced"}
+          value={value} onChange={(e) => setValue(e.target.value)} style={{ ...inputStyle, flexBasis: "100%" }} />
       ) : (
         <input aria-label="Score value" placeholder="value" value={value} onChange={(e) => setValue(e.target.value)} style={{ ...inputStyle, width: 90 }} />
       )}
@@ -65,8 +74,8 @@ export function ScoreList({ scores }: { scores: Score[] }) {
       <tbody>
         {scores.map((s) => (
           <tr key={s.id} style={{ borderBottom: "1px solid #f3f4f6" }}>
-            <td style={{ padding: "4px 6px", fontWeight: 600 }}>{s.name}</td>
-            <td style={{ padding: "4px 6px" }}>
+            <td style={{ padding: "4px 6px", fontWeight: 600 }}>{s.dataType === "CORRECTION" ? "corrected output" : s.name}</td>
+            <td style={{ padding: "4px 6px", whiteSpace: s.dataType === "TEXT" || s.dataType === "CORRECTION" ? "pre-wrap" : undefined }}>
               {s.dataType === "BOOLEAN" ? (s.value === 1 ? "true" : "false") : fmtScore(s.value)}
             </td>
             <td style={{ padding: "4px 6px", color: "#6b7280" }}>{s.source.toLowerCase()}</td>

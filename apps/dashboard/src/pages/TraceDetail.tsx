@@ -81,6 +81,9 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
   );
 }
 
+/** input, input_*, output, output_*, then anything else. */
+const bucketRank = (k: string) => (k === "input" ? 0 : k.startsWith("input_") ? 1 : k === "output" ? 2 : k.startsWith("output_") ? 3 : 4);
+
 function ObservationPanel({ o, trace }: { o: Observation; trace: TraceDetail }) {
   const scores = trace.scores.filter((s) => s.observationId === o.id);
   return (
@@ -96,6 +99,11 @@ function ObservationPanel({ o, trace }: { o: Observation; trace: TraceDetail }) 
           {o.model && <Field label="Model">{o.model}</Field>}
           {(o.usage.input !== null || o.usage.output !== null) && (
             <Field label="Tokens (in → out)">{fmtInt(o.usage.input)} → {fmtInt(o.usage.output)}</Field>
+          )}
+          {o.usageDetails && Object.keys(o.usageDetails).some((k) => k.startsWith("input_") || k.startsWith("output_")) && (
+            <Field label="Token breakdown">
+              {Object.entries(o.usageDetails).filter(([k]) => k !== "total").sort(([a], [b]) => bucketRank(a) - bucketRank(b) || a.localeCompare(b)).map(([k, v]) => `${k} ${fmtInt(v)}`).join(" · ")}
+            </Field>
           )}
           {o.costUsd !== null && <Field label="Cost">{fmtUsd(o.costUsd)}</Field>}
           {o.promptName && <Field label="Prompt">{o.promptName} v{o.promptVersion ?? "?"}</Field>}

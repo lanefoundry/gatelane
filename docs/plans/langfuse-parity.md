@@ -31,15 +31,16 @@
 - [x] Dashboard：Evaluators、Annotation、Eval datasets、Model prices 頁；trace 頁「加入 dataset / 佇列」
 - [ ] 內建價格表仍是 engine 既有的舊型號（gpt-4o、claude-3-5 等），新模型需靠自訂價格
 
-### P3.5 — Langfuse SDK 相容（研究 01 後提前；排在 P4 之前）
+### P3.5 — Langfuse SDK 相容 — 完成 2026-12-06，worker 測試 31 個，dashboard 實測
 官方 Langfuse Python v5 / JS v6 SDK 只送 OTLP protobuf 到 `/api/public/otel/v1/traces`。
 - [x] 路徑 alias `/api/public/otel/v1/traces`（Basic auth `pk:sk`，接受 `x-langfuse-ingestion-version`）
 - [x] OTLP protobuf 解碼（`otlp-protobuf.ts`，Worker 不引入依賴；測試用官方 OTel serializer 產生 bytes）；gzip；protobuf 回應
 - [x] NeMo Guardrails `guardrails.rail` span 歸類成 `guardrail`（研究 04）
-- [ ] observation type 補 `evaluator`；score data type 補 `TEXT`、`CORRECTION`
-- [ ] `usage_details` / `cost_details`（cache read、reasoning tokens 等）與 `langfuse.observation.usage_details` / `cost_details` 屬性
-- [ ] 屬性對應補齊：`gen_ai.conversation.id`、`langfuse.prompt.*`、`llm.invocation_parameters.*`、`mlflow.spanInputs/Outputs`、`model`；metadata 依 Langfuse 版面分 `attributes` / `resourceAttributes` / `scope`；缺起訖時間的補值規則
-- [ ] Online evaluator 支援 observation-level（依 type / name / model 篩選），trace-level 保留
+- [x] observation type 補 `evaluator`；score data type 補 `TEXT`（1–500 字）、`CORRECTION`（每個 trace / observation 一筆，新的取代舊的；不能當 score config 型別）
+- [x] `usage_details` / `cost_details`（migration `0005`）：Langfuse 互斥 bucket；ingestion API 支援 flat buckets、OpenAI usage schema、舊版 camelCase；OTLP 從 GenAI / OpenInference 拆出 cache read / creation 與 reasoning tokens，或直接讀 `langfuse.observation.usage_details` / `cost_details`
+- [x] 屬性對應補齊：`gen_ai.conversation.id`、`langfuse.prompt.*`、`llm.invocation_parameters`、更多 `gen_ai.request.*`、`mlflow.spanInputs/Outputs`、`model`；metadata 改依 Langfuse 版面（`attributes` / `resourceAttributes` / `scope`）；缺起訖時間依 Langfuse 規則補值
+- [x] Online evaluator 支援 observation-level（`target: "observation"`，依 type / name / model 篩選，變數多 `{{model}}`、`{{type}}`），trace-level 保留；`evaluator_jobs` 改以 (evaluator, trace, observation) 為鍵，既有資料由 migration 搬移
+- [ ] 成本推算仍以 tokens_in / tokens_out 乘單一價格，cache read 等 bucket 尚未分開定價（Langfuse 依 usage key 定價）
 
 ### P4 — Prompt 管理
 - [ ] `prompts` 表：name + version（不可變）+ labels（production / staging / 自訂）

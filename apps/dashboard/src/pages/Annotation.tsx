@@ -29,7 +29,7 @@ function ScoreConfigForm() {
     <form style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }} onSubmit={(e) => { e.preventDefault(); if (name.trim()) create.mutate(); }}>
       <input aria-label="Config name" placeholder="score name" value={name} onChange={(e) => setName(e.target.value)} style={{ ...inputStyle, width: 140 }} />
       <select aria-label="Data type" value={dataType} onChange={(e) => setDataType(e.target.value as Score["dataType"])} style={inputStyle}>
-        <option value="NUMERIC">numeric</option><option value="BOOLEAN">boolean</option><option value="CATEGORICAL">categorical</option>
+        <option value="NUMERIC">numeric</option><option value="BOOLEAN">boolean</option><option value="CATEGORICAL">categorical</option><option value="TEXT">text</option>
       </select>
       {dataType === "NUMERIC" && (<>
         <input aria-label="Min" value={min} onChange={(e) => setMin(e.target.value)} style={{ ...inputStyle, width: 60 }} />
@@ -63,7 +63,7 @@ export function AnnotationQueuesPage() {
         <div style={sectionTitle}>Score configs</div>
         <div style={{ marginBottom: 8 }}>
           {active.map((c) => (
-            <Pill key={c.id}>{c.name}: {c.dataType === "NUMERIC" ? `${c.minValue ?? "-∞"}…${c.maxValue ?? "∞"}` : c.dataType === "CATEGORICAL" ? (c.categories ?? []).join(" / ") : "true / false"}</Pill>
+            <Pill key={c.id}>{c.name}: {c.dataType === "NUMERIC" ? `${c.minValue ?? "-∞"}…${c.maxValue ?? "∞"}` : c.dataType === "CATEGORICAL" ? (c.categories ?? []).join(" / ") : c.dataType === "TEXT" ? "free text" : "true / false"}</Pill>
           ))}
           {active.length === 0 && <span style={{ color: "#9ca3af", fontSize: 13 }}>None yet — a queue needs at least one.</span>}
         </div>
@@ -160,7 +160,11 @@ function AnnotateForm({ configs, onSubmit, pending }: {
             <input type="number" step="any" min={c.minValue ?? undefined} max={c.maxValue ?? undefined} value={values[c.id] ?? ""}
               onChange={(e) => setValues({ ...values, [c.id]: e.target.value })} style={{ ...inputStyle, width: 100 }} />
           )}
-          {c.dataType !== "NUMERIC" && (
+          {c.dataType === "TEXT" && (
+            <textarea rows={2} maxLength={500} value={values[c.id] ?? ""} onChange={(e) => setValues({ ...values, [c.id]: e.target.value })}
+              style={{ ...inputStyle, flex: 1 }} />
+          )}
+          {(c.dataType === "BOOLEAN" || c.dataType === "CATEGORICAL") && (
             <select value={values[c.id] ?? ""} onChange={(e) => setValues({ ...values, [c.id]: e.target.value })} style={inputStyle}>
               <option value="">—</option>
               {(c.dataType === "BOOLEAN" ? ["true", "false"] : c.categories ?? []).map((v) => <option key={v} value={v}>{v}</option>)}
