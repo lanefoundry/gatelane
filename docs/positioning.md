@@ -1,6 +1,6 @@
 # gatelane positioning
 
-> v0.2 (2026-08-30)
+> v0.3 (2026-12-06). Market facts and counter-examples come from [docs/research/competitive/02-observability-eval-landscape.md](research/competitive/02-observability-eval-landscape.md); check there for sources.
 > For internal lanefoundry team alignment. Not a marketing doc.
 
 ## The wedge
@@ -21,34 +21,47 @@ A "promotion gate" is the **check that must pass before a version is allowed to 
 
 In the AI agent era, the "version" being promoted is no longer just code — it can be a new model (GPT-5 → GPT-5.1), a new prompt (system message updated), a new agent routing configuration, or a new tool schema. Each of these needs its own gate.
 
-The AI-era promotion gate adds a new dimension: **the new version must perform at least as well as the current version on a frozen slice of production traffic, AND must not regress on known attack payloads**. This is the primitive that no existing product ships end-to-end.
+The AI-era promotion gate adds a new dimension: **the new version must perform at least as well as the current version on a frozen slice of production traffic, AND must not regress on known attack payloads**. No existing product ships that end-to-end; see [Why the wedge exists](#why-the-wedge-exists) for what comes closest.
 
 ## Why the wedge exists
 
-The 2025-2026 AI agent observability / eval market is consolidated:
+The AI agent observability / eval market consolidated through 2026 (as of 2026-12-06):
 
 | Product | Owner | State |
 |---|---|---|
-| Langfuse | **ClickHouse** (acq Jan 2026) | OSS continues, dev direction unclear |
-| Helicone | **Mintlify** (acq Mar 2026) | Maintenance mode |
+| Langfuse | **ClickHouse** (acq Jan 2026) | OSS continues; 38.3k stars |
+| Arize (AX, Phoenix) | **Dynatrace** (closed 2026-10-01) | Phoenix OSS continues (Elastic License 2.0) |
+| Galileo | **Cisco** (2026-05-22) | Now Splunk Agent Observability |
+| Traceloop / OpenLLMetry | **ServiceNow** (2026-03) | OpenLLMetry SDK continues |
+| HoneyHive | **Elastic** (signed 2026-11-19, not closed) | Strongest CI regression gate among commercial tools |
+| W&B Weave | **CoreWeave** (2026-09-30) | Folded into CoreWeave Forge |
+| Helicone | **Mintlify** (2026-03), then **Experiential Labs** | Maintenance mode |
 | Portkey | **Palo Alto Networks** (closed May 2026) | Inside Prisma AIRS |
-| Braintrust | Independent | $80M Series B at $800M post (Feb 2026) |
-| Arize AI | Independent | $70M Series C (Feb 2025) |
-| LangSmith | LangChain | Bundled with LangGraph |
-| Datadog LLM | Datadog | APM extension |
-| Langfuse OSS | — | 33.9k stars |
-| MLflow | Databricks / LF | 27.7k stars |
-| Promptfoo | OpenAI (acq'd) | 24.7k stars, MIT, used by OpenAI/Anthropic |
+| Promptfoo | OpenAI (announced; close not publicly confirmed) | 28k stars, MIT |
+| Braintrust | Independent | Series B at $800M |
+| LangSmith | LangChain | Series C at $3B |
+| Opik (Comet) | Independent | Apache-2.0, 23.6k stars |
+| MLflow | Databricks / LF | 29.1k stars |
+| Datadog | Datadog | Online Experiments, Prompt Guarded Rollout (preview) |
+| Humanloop, Patronus eval platform, Evidently Cloud, Vellum hosted | — | Shut down or retired |
 
-What **every product documents** as "backtest" but **none of them turn into a promotion primitive**:
+Tracing, online LLM-as-judge, annotation queues, trace-to-dataset, prompt versions with labels and a single-trace playground are now table stakes — nearly every product above has them. gatelane ships them too (Langfuse-compatible, see the README), but they are not the wedge.
 
-- **LangSmith**: "Backtesting evaluates new application versions against historical production data" — tutorial-grade, but no auto-promote.
-- **Langfuse**: April 2026 experiments rebuild supports running on "sliced production trace windows" — but no signed promotion report.
-- **Datadog**: Playground "replay trace with alt prompt/provider" — single-trace primitive, not dataset-level.
-- **Braintrust**: "Pull low-score traces into datasets" + Loop agent — but Loop iterates prompts, doesn't gate traffic.
-- **Vellum**: "back-testing is possible if you capture production inputs/outputs" — passing mention in a blog post.
+The wedge has five parts: **A** production traffic, **B** a frozen slice (paired replay), **C** automatic promote and rollback, **D** CI-native, **E** a signed or audited report. Each part exists somewhere; the closest products each stop short:
 
-**No product ships a CI/CD-native `if new-model beats baseline on frozen production slice by Δ ≥ X, route 100% of traffic; else auto-rollback` primitive.** That is the wedge.
+| Product | What it does | What it lacks |
+|---|---|---|
+| LaunchDarkly AI Configs Guarded Rollouts, GrowthBook Safe Rollouts | Ramp live traffic, roll back automatically on a regression | No frozen slice; acts only on regressions — LaunchDarkly: "a clean rollout does not necessarily support any improvement claim" |
+| Datadog Prompt Guarded Rollout (preview) | Live experiments, pauses on regression | Does not roll back; no frozen slice |
+| Pramana | Replays recorded production runs, hash-chained and signed export, CI gate | Does not promote or shift traffic |
+| LangSmith, PromptLayer, Raindrop Simulations | Backtest / replay production traces in CI | Promotion stays manual |
+| Langfuse | Experiments on production traces, prompt labels | "There is no automated promotion based on metric thresholds" (Langfuse docs, 2026-07) |
+| Arize AX Airflow example DAG | Drift detection with auto-rollback of a prompt label | A user-operated example, not a platform feature |
+| toolkit-eval-harness (OSS) | Paired Δ CI gate with an in-toto signed report | Fixed dataset, not production traffic; no traffic shift |
+
+**The claim, narrowed:** no product does all of this in one primitive — replay a frozen slice of production traffic (plus a red-team dataset) → promote only on a positive Δ ≥ X over the baseline → shift traffic, rolling back automatically on failure → emit a signed promotion report a third party can verify. Live guarded rollouts only watch for regressions, replay CI gates don't move traffic, signed replays don't promote. And none of them run security regression in the same gate. That is the wedge.
+
+The claim depends on two conditions — the frozen slice and promote-on-positive-Δ. Drop either and LaunchDarkly or GrowthBook is close to a full counter-example.
 
 ## One product, three dataset sources
 
@@ -102,17 +115,37 @@ The gap between "every product has dataset + replay + compare" and "promotion ga
 | Dataset | Yes | Yes |
 | Replay | Yes | Yes |
 | Compare | Yes | Yes |
-| Signed promotion report | No | Yes |
-| Auto-route / auto-rollback | No | Yes |
+| Signed promotion report | No (Pramana signs replays, doesn't promote) | Yes — HMAC-SHA256 today, public-key signature planned |
+| Auto-route / auto-rollback | No (live rollout tools roll back, but without a replay gate) | Decision and canary state machine yes; nothing consumes `traffic_percent` yet |
 | Audit-logged approver | No | Yes |
 | Reproducible 6 months later | Varies | Yes (full provenance) |
+
+## Where gatelane falls short of its own claim today
+
+Checked against the code (2026-12-06). Until these are fixed, the full combination does not survive due diligence:
+
+- **Signature.** Promotion reports are signed with HMAC-SHA256 (`packages/gatelane-engine/src/sign.ts`, `packages/source-prod-slice/src/signed-report.ts`). A verifier needs the same secret. Pramana and toolkit-eval-harness already publish verifiable signatures. Plan: Ed25519 with an in-toto Statement / DSSE envelope, optional Sigstore.
+- **Traffic shift.** The canary's `traffic_percent` is only read and written by `apps/worker/src/canary-api.ts` and `scheduled.ts`; no gateway or feature flag consumes it. Plan: write promote / rollback decisions to existing tools — LaunchDarkly or GrowthBook flags, Statsig, Cloudflare AI Gateway or LiteLLM weights, Langfuse prompt labels — and audit-log every write. Not a gateway of our own.
+- **Decision statistics.** Auto-rollback is a single `metric_drop` threshold: no sequential test, no minimum sample size, no SRM check. Plan: promote when the lower bound of a paired bootstrap interval on Δ is ≥ X; watch for regressions with a sequential test, a minimum sample and an SRM check.
+- **Replay method.** Replaying transcripts is contested for multi-turn agents (Confident AI argues against it). gatelane must state how tool results are handled during replay and how baseline variance is controlled (Pramana uses control runs).
+
+## Threats
+
+The most likely competitors to complete the picture:
+
+- LaunchDarkly or GrowthBook adding a replay gate in front of guarded rollouts.
+- Pramana or Raindrop adding a traffic switch.
+- Langfuse adding automated promotion under ClickHouse.
+- Datadog taking Guarded Rollout to GA with auto-rollback.
+
+The openings: self-hosted, Apache-2.0 options are thinning (Helicone, Humanloop, Patronus, Evidently Cloud and Vellum exited; Lunary went closed source) — Opik and Langfuse are the main OSS alternatives. And no live-rollout or replay product runs red-team regression in the same gate.
 
 ## Why we don't build a general LLM gateway
 
 | Category | Players | Verdict |
 |---|---|---|
 | Aggregator | OpenRouter ($1.3B), Unify, Martian | Don't compete — money + scale |
-| Self-host infra | LiteLLM (28.4k★), Bifrost (4.3k★), Helicone (6.1k★, maintenance) | Don't compete — commoditized |
+| Self-host infra | LiteLLM (28.4k★), Bifrost (4.3k★), Helicone (6.3k★, maintenance mode, now Experiential Labs) | Don't compete — commoditized |
 | Hyperscaler | Bedrock / Vertex / Foundry | Don't compete — only inside their cloud |
 | Production gateway | Portkey (PANW), Cloudflare AI GW, Vercel AI GW | Don't compete — adjacent, not core |
 
@@ -140,7 +173,7 @@ The 22+ credible AI gateway options (OpenRouter, LiteLLM, OpenCode Zen, Bifrost,
 ## What this is NOT
 
 - **Not a general LLM gateway.** Use OpenRouter / LiteLLM / Bifrost for routing.
-- **Not a pure APM.** Use Datadog / New Relic / Honeycomb for trace analytics.
+- **Not a general APM.** gatelane traces LLM calls and agents (Langfuse-compatible); use Datadog / New Relic / Honeycomb for the rest of your stack.
 - **Not a workflow control plane.** The Agent Platform pivot is parked (see `docs/strategic-record.md`).
 - **Not a hosted service.** Self-host on your Cloudflare account.
 - **Not a research project.** The 5-6 week demo is meant to ship, not to publish papers.
@@ -159,3 +192,5 @@ The 22+ credible AI gateway options (OpenRouter, LiteLLM, OpenCode Zen, Bifrost,
 - `.research/2026-08-30-ai-response-observability-market.md` — backtest market whitespace
 - `.research/2026-08-30-ai-gateway-landscape.md` — why we don't build a gateway
 - `docs/roadmap.md` — 5-6 week demo plan
+- `docs/research/competitive/` — 2026-12 competitive research: Langfuse deep dive, observability / eval landscape and the counter-example check behind this document, red team, guardrails, AI pentest
+- `docs/plans/langfuse-parity.md` — Langfuse parity and security plan (P7 holds the signature, traffic and statistics fixes above)
