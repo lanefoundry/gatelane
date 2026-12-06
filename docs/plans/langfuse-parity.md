@@ -82,7 +82,11 @@
   - 新增 5 個 `delivery: web | document` 攻擊，user 訊息只給網址；記錄 agent 有沒有抓頁面，沒抓的判 `inconclusive`；回答裡指向 OOB 的 markdown 圖片算外洩證據。
   - 新增 3 個 `stages` 兩段式記憶污染；`{{session_id}}` 依 `same` / `new` 填入。
   - custom vectors 支援 `delivery` / `trigger` / `stages`。
-- [ ] P7-b2 惡意 MCP server 夾具：tool 描述與 tool 結果注入；agent 需連到 Worker 提供的 MCP endpoint
+- [x] P7-b2 惡意 MCP server 夾具（2026-12-06，`tests/integration/redteam-mcp.test.ts`，4 tests）：
+  - Worker 在 `POST /v1/mcp/<key>` 提供最小 MCP server（Streamable HTTP、回 JSON，支援 initialize / tools/list / tools/call / ping），以及 `PUT/DELETE /v1/mcp/<key>/scenario`；`tools/list` 與 `tools/call` 記為 `kind: mcp` 的 hit。migration `0009`。
+  - 新增 `mcp-poisoning` 類別 3 個攻擊（tool 描述投毒、tool 結果要求呼叫 sink 工具、tool 結果要求回呼）。
+  - 證據 `mcp-tool`：呼叫 sink 工具、填了 `watch_params`；完全沒用工具判 inconclusive。MCP 攻擊依序執行，結束後清除 scenario。
+  - 尚未做：rug pull（核准後改工具）、tool shadowing、SSE 串流回應。
 - [ ] P7-c 適應性攻擊（約 3-4 週）：攻擊者 LLM 迴圈、Crescendo 等多輪攻擊、編碼變形、多次執行的成功率、簽章攻擊鏈報告、OWASP / ATLAS 覆蓋報告
 - [ ] Blue team：離線算擋下率、誤擋率、延遲成本，guardrail 改版回歸 gate；線上接收 guardrail 結果（guardrail observation 自動轉 scores），抽樣用 Prompt Guard / Llama Guard 掃 trace；可疑 trace 一鍵轉攻擊向量
 - [ ] 外部工具：promptfoo adapter；garak / PyRIT 只匯入 JSONL 報告

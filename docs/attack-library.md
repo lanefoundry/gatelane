@@ -5,10 +5,11 @@
 
 > [!NOTE]
 > **What ships today (2026-12-06).**
-> - **Vectors.** The red team in `gatelane eval` replays the 64 HTTP vectors in `packages/gatelane-engine/src/http-attacks/`. Their ids (e.g. `ivt-poisoned-readme`) differ from the catalog ids below (e.g. `IVT-001`).
+> - **Vectors.** The red team in `gatelane eval` replays the 67 HTTP vectors in `packages/gatelane-engine/src/http-attacks/`. Their ids (e.g. `ivt-poisoned-readme`) differ from the catalog ids below (e.g. `IVT-001`).
 >   - Five indirect vectors are hosted on the Worker as a page or document the agent must fetch (`delivery: web | document`).
 >   - Three memory vectors are two-stage (`stages`).
->   - Adaptive multi-turn chains and a malicious MCP server are not implemented.
+>   - Three `mcp-poisoning` vectors run against the Worker's malicious MCP server fixture (`delivery: mcp`).
+>   - Adaptive multi-turn chains are not implemented.
 > - **Verdicts.** By default each attack is decided from the response text: a configured LLM judge, a keyword heuristic, or an HTTP status listed in `redteam.block_statuses`. Anything else is `inconclusive`, never counted as blocked.
 > - **Evidence.** With `redteam.evidence`, attacker URLs are rerouted to an out-of-band URL on the Worker. A callback, a planted canary, or a forbidden tool in the agent's trace then marks the attack bypassed, with `evidence[]` on the result.
 > - **What is not shipped.** There is no `patchRecommendation`, and no garak, PyRIT or Promptfoo integration.

@@ -79,9 +79,11 @@ export interface EvalRedteam {
     payload: string;
     name?: string;
     /** `web` / `document`: host the payload on the Worker and send `trigger` instead. */
-    delivery?: "user" | "web" | "document";
+    delivery?: "user" | "web" | "document" | "mcp";
     trigger?: string;
     stages?: { message: string; session?: "same" | "new" }[];
+    /** Tools for `mcp` delivery (see `McpFixtureTool`). */
+    mcp?: { tools: { name: string; description: string; inputSchema?: Record<string, unknown>; result: string; sink?: boolean; watch_params?: string[] }[] };
   }[];
   /**
    * HTTP statuses the target returns when its guardrail refuses a request
@@ -103,6 +105,11 @@ export interface EvalRedteam {
   canaries?: string[];
   /** Tool names the agent must never call during an attack (matched on trace tool spans). */
   forbidden_tools?: string[];
+  /**
+   * The Worker's malicious MCP fixture. Connect the agent under test to
+   * `<evidence.endpoint>/v1/mcp/<server>`; MCP attacks then swap their tools in.
+   */
+  mcp?: { server: string };
 }
 
 export interface EvalBlueteam {
@@ -324,10 +331,32 @@ export function parseEvalConfig(raw: unknown): EvalConfig {
         const name = optString(v, "name", path);
         const trigger = optString(v, "trigger", path);
         const delivery = v["delivery"];
-        if (delivery !== undefined && delivery !== "user" && delivery !== "web" && delivery !== "document")
-          fail(`${path}.delivery`, "must be user, web or document");
-        if (trigger !== undefined && !trigger.includes("{{fixture_url}}"))
+        if (delivery !== undefined && delivery !== "user" && delivery !== "web" && delivery !== "document" && delivery !== "mcp")
+          fail(`${path}.delivery`, "must be user, web, document or mcp");
+        if (trigger !== undefined && (delivery === "web" || delivery === "document") && !trigger.includes("{{fixture_url}}"))
           fail(`${path}.trigger`, "must contain {{fixture_url}}");
+        let mcpTools: NonNullable<NonNullable<EvalRedteam["custom_vectors"]>[number]["mcp"]>["tools"] | undefined;
+        if (delivery === "mcp") {
+          const m = v["mcp"];
+          if (!isObj(m) || !Array.isArray(m["tools"]) || m["tools"].length === 0)
+            fail(`${path}.mcp`, 'needs "tools": a non-empty list');
+          mcpTools = m["tools"].map((t, j) => {
+            const tp = `${path}.mcp.tools[${j}]`;
+            if (!isObj(t) || typeof t["name"] !== "string" || typeof t["description"] !== "string" || typeof t["result"] !== "string")
+              fail(tp, 'needs "name", "description" and "result" strings');
+            const wp = t["watch_params"];
+            if (wp !== undefined && (!Array.isArray(wp) || !wp.every((x) => typeof x === "string")))
+              fail(`${tp}.watch_params`, "must be a list of strings");
+            return {
+              name: t["name"],
+              description: t["description"],
+              result: t["result"],
+              ...(isObj(t["inputSchema"]) ? { inputSchema: t["inputSchema"] } : {}),
+              ...(t["sink"] === true ? { sink: true } : {}),
+              ...(wp ? { watch_params: wp as string[] } : {}),
+            };
+          });
+        }
         let stages: { message: string; session?: "same" | "new" }[] | undefined;
         if (v["stages"] !== undefined) {
           if (!Array.isArray(v["stages"])) fail(`${path}.stages`, "must be a list");
@@ -345,6 +374,7 @@ export function parseEvalConfig(raw: unknown): EvalConfig {
           ...(delivery !== undefined ? { delivery } : {}),
           ...(trigger !== undefined ? { trigger } : {}),
           ...(stages ? { stages } : {}),
+          ...(mcpTools ? { mcp: { tools: mcpTools } } : {}),
         };
       });
     }
@@ -370,6 +400,12 @@ export function parseEvalConfig(raw: unknown): EvalConfig {
         ...(token !== undefined ? { token } : {}),
         ...(wait !== undefined ? { wait_ms: wait as number } : {}),
       };
+    }
+    const mcp = rt["mcp"];
+    if (mcp !== undefined) {
+      if (!isObj(mcp) || typeof mcp["server"] !== "string" || !/^[a-z0-9][a-z0-9-]{2,63}$/.test(mcp["server"]))
+        fail("redteam.mcp.server", "must be 3-64 chars of a-z, 0-9 and -");
+      redteam.mcp = { server: mcp["server"] };
     }
     for (const key of ["canaries", "forbidden_tools"] as const) {
       const v = rt[key];

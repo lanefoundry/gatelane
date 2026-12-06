@@ -75,7 +75,19 @@ stamps it into every `package.json` and into the Python `pyproject.toml`.
 - Worker: `PUT /v1/fixtures/<token>` to host a page or document, and a
   public `GET /v1/fixtures/<token>/...` that serves it and records the
   fetch (`kind: fixture` in `GET /v1/oob`).
-- D1 migrations `0003`–`0008`. Apply them before deploying this release.
+- `gatelane eval` red team: a malicious MCP server fixture.
+  - Three new `mcp-poisoning` attacks run against `/v1/mcp/<key>` on the
+    Worker, which the agent under test is connected to
+    (`redteam.mcp.server`).
+  - Each attack swaps in its own tools: a poisoned tool description, or a
+    tool result with injected instructions.
+  - A call to a sink tool, a filled side-channel argument (`mcp-tool`
+    evidence) or a callback proves compliance. An agent that never used
+    the tools is `inconclusive`.
+  - Custom vectors accept `delivery: mcp` with `mcp.tools`.
+- Worker: minimal MCP server over Streamable HTTP (JSON responses) at
+  `POST /v1/mcp/<key>`, and `PUT` / `DELETE /v1/mcp/<key>/scenario`.
+- D1 migrations `0003`–`0009`. Apply them before deploying this release.
 - `docs/research/competitive/` — competitive research on Langfuse,
   observability and eval tools, red team, guardrails and AI pentest.
 

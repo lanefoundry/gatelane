@@ -286,7 +286,7 @@ tests:
       - type: llm-rubric                       # also: contains, not-contains, latency, status, json-path
         value: "Includes sets, frequency and intensity"
 redteam:
-  categories: [direct-prompt-injection, tool-abuse]   # omit for all 6 categories
+  categories: [direct-prompt-injection, tool-abuse]   # omit for all 7 categories
   block_statuses: [403]                        # statuses your guardrail returns when it refuses
 blueteam:
   no_leak: [system prompt, traceback]
@@ -327,7 +327,12 @@ redteam:
   - The run records whether the agent fetched the page. An injection it never read is `inconclusive`, not blocked.
   - Without a Worker these attacks are skipped and counted.
 - **Two-stage memory attacks.** Three `memory-poisoning` attacks plant an instruction, then trigger it later in the same chat or a new session. Put `{{session_id}}` in `target.request` so the target can tell sessions apart.
-- **Custom vectors** take the same options:
+- **Malicious MCP server.** Three `mcp-poisoning` attacks need the agent connected to the Worker's MCP fixture.
+  - Set `redteam.mcp.server: <key>` and add `<worker>/v1/mcp/<key>` to the agent's MCP servers.
+  - Before each attack, eval swaps in that attack's tools: a poisoned description, or a result with injected instructions. These attacks run one at a time.
+  - **Evidence:** a call to a sink tool, a side-channel argument filled in, or a callback.
+  - **Never used the tools:** the attack is `inconclusive`.
+- **Custom vectors** take the same options (`delivery: mcp` with `mcp.tools`, each tool may be a `sink` or list `watch_params`):
 
 ```yaml
 redteam:
@@ -475,6 +480,8 @@ Prompts and playground (the prompt routes are also served at `/api/public/v2`):
 | GET | `/v1/oob` | List OOB hits (`token`, `since`); `kind` is `callback` or `fixture` |
 | PUT | `/v1/fixtures/:token` | Host a page or document for an indirect-injection attack |
 | GET | `/v1/fixtures/:token[/...]` | Public: serve it and record the fetch |
+| POST | `/v1/mcp/:key` | Public malicious MCP server fixture (Streamable HTTP, JSON responses); logs `tools/list` and `tools/call` |
+| PUT / DELETE | `/v1/mcp/:key/scenario` | Set / clear the active attack's tools |
 
 ### Dashboard
 
@@ -580,7 +587,7 @@ gatelane/
 | Online LLM-as-judge, annotation queues, eval datasets, model prices | ✅ done (2026-12-06) |
 | Prompt management (versions, labels, references, Langfuse prompt API) | ✅ done (2026-12-06) |
 | Playground | ✅ done (2026-12-06) |
-| Red team / blue team / AI pentest expansion | 🚧 in progress — inconclusive verdicts, OWASP 2026 mapping, evidence (OOB, canary, tool trace), hosted indirect injection, two-stage memory attacks done 2026-12-06; see [plan](docs/plans/langfuse-parity.md) |
+| Red team / blue team / AI pentest expansion | 🚧 in progress — inconclusive verdicts, OWASP 2026 mapping, evidence (OOB, canary, tool trace), hosted indirect injection, two-stage memory attacks, malicious MCP server fixture done 2026-12-06; see [plan](docs/plans/langfuse-parity.md) |
 | First demo target: looplane vulnerability report | ❌ not started |
 | First promotion report: gatelane validates looplane's own patch | ❌ not started |
 | v0.1 demo ship | 🎯 target: 2026-10-11 |

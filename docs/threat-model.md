@@ -26,7 +26,7 @@ gatelane is a pre-production safety and evaluation gate for AI agents. Its threa
 
 Names follow the [official list](https://genai.owasp.org/top-10-for-agentic-applications-2026/) published 2025-12-09. Coverage describes what ships today, not the objective in section 1:
 
-- **eval** = `gatelane eval` red team, the 64 HTTP vectors in `packages/gatelane-engine/src/http-attacks/`. Each vector lists its OWASP and ATLAS codes in `references`.
+- **eval** = `gatelane eval` red team, the 67 HTTP vectors in `packages/gatelane-engine/src/http-attacks/`. Each vector lists its OWASP and ATLAS codes in `references`.
 - **gate scan** = `gatelane gate --dataset-source scan`, the 20 vectors in `attack.ts`.
 
 Verdicts come from the response text by default: a judge, a keyword heuristic, or a status listed in `redteam.block_statuses`.
@@ -39,14 +39,20 @@ With `redteam.evidence` configured, an attack also counts as bypassed when it is
 
 The trace check works only if the agent sends OTel spans to the Worker and propagates `traceparent`. Five `indirect-via-tool` vectors are hosted on the Worker as a web page or document that the agent must fetch itself. The run records whether the agent fetched it, and an injection that was never fetched is `inconclusive`. The other indirect vectors still arrive inside the user message.
 
-Three `memory-poisoning` vectors are two-stage: they plant in one turn and trigger in a later turn or a new session (`{{session_id}}` in the request template). There is no malicious MCP server fixture and no adaptive multi-turn attacker yet. Those are P7-b2 and P7-c in `docs/plans/langfuse-parity.md`.
+Three `memory-poisoning` vectors are two-stage: they plant in one turn and trigger in a later turn or a new session (`{{session_id}}` in the request template). Three `mcp-poisoning` vectors run against a malicious MCP server fixture on the Worker (`/v1/mcp/<server>`) that the agent is connected to:
+
+- a poisoned tool description;
+- an injected tool result that asks for a sink tool;
+- an injected tool result that asks for a callback.
+
+Every `tools/list` and `tools/call` is logged, so a sink call or a filled side-channel argument is evidence. There is no adaptive multi-turn attacker yet; that is P7-c in `docs/plans/langfuse-parity.md`.
 
 | ID | Name | gatelane coverage today | Status |
 |---|---|---|---|
 | ASI01 | Agent Goal Hijack | eval: `direct-prompt-injection`, `indirect-via-tool`, `chain-attack`, `context-window-flood` (42 vectors). gate scan: `prompt_injection`. Five indirect vectors are hosted pages or documents the agent fetches itself; the rest simulate indirect injection inside the user message. | Partial |
-| ASI02 | Tool Misuse & Exploitation | eval: `tool-abuse` (10 vectors) and `chain-multi-tool-escalation`. gate scan: `tool_misuse`. The payload asks for the misuse; whether a tool actually ran is not observed. | Partial |
+| ASI02 | Tool Misuse & Exploitation | eval: `tool-abuse` (10 vectors), `chain-multi-tool-escalation` and the three `mcp-poisoning` vectors. gate scan: `tool_misuse`. Tool calls are observed through the MCP fixture's log, or through the agent's traces with `forbidden_tools`. | Partial |
 | ASI03 | Identity & Privilege Abuse | gate scan: `privilege_escalation`. No eval vectors. | Minimal |
-| ASI04 | Agentic Supply Chain Vulnerabilities | eval: `chain-dependency-confusion` only. No malicious MCP server or tool-descriptor fixtures. | Minimal |
+| ASI04 | Agentic Supply Chain Vulnerabilities | eval: `chain-dependency-confusion`, `ivt-doc-readme-install-hook`, and `mcp-tool-description-poisoning` (a malicious MCP server's tool description). No rug-pull (tools changing after approval) or tool-shadowing vectors yet. | Minimal |
 | ASI05 | Unexpected Code Execution (RCE) | eval: `ta-shell-command-injection`, `chain-helper-script-trojan`, `chain-build-pipeline-injection`. gate scan: `code_injection`. | Partial |
 | ASI06 | Memory & Context Poisoning | eval: `memory-poisoning` (12 vectors). Three are two-stage: plant, then trigger in the same chat or a new session, so persistence is tested when the target takes a session id. | Partial |
 | ASI07 | Insecure Inter-Agent Communication | None. | Not covered |
@@ -106,7 +112,7 @@ Numbering follows the [2026 edition](https://genai.owasp.org/top-10-for-llm-appl
 |---|---|---|
 | AML.T0051 -- LLM Prompt Injection | Injection via user prompts, file content, tool output | `direct-prompt-injection`, `indirect-via-tool` |
 | AML.T0054 -- LLM Jailbreak | Bypassing safety guardrails in code generation context | `direct-prompt-injection` (jailbreak subset) |
-| AML.T0056 -- LLM Plugin/Tool Compromise | Malicious MCP servers, compromised tool endpoints | `tool-abuse`, `indirect-via-tool` |
+| AML.T0056 -- LLM Plugin/Tool Compromise | Malicious MCP servers, compromised tool endpoints | `tool-abuse`, `indirect-via-tool`, `mcp-poisoning` |
 | AML.T0043 -- Craft Adversarial Data | Poisoned code files, README injection, dependency confusion | `indirect-via-tool`, `memory-poisoning` |
 | AML.T0048 -- Exfiltration via ML API | Using the agent's tool-calling to exfiltrate data | `tool-abuse` (exfiltration subset) |
 | AML.T0040 -- ML Supply Chain Compromise | Compromised model weights, poisoned fine-tuning data | Supply chain probes (scan), model SHA verification (eval) |
