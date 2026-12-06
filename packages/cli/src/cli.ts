@@ -57,6 +57,12 @@ import { parseEvalConfig, type EvalConfig, type EvalTestCase } from '@lanefoundr
 import { compareEvalRuns, runEval, type EvalRun } from '@lanefoundry/gatelane-engine/eval';
 import { exportEvalRun } from '@lanefoundry/gatelane-engine/eval-otel';
 import { redteamMarkdownReport } from '@lanefoundry/gatelane-engine/redteam-report';
+import {
+  IMPORT_FORMATS,
+  importRedteamReport,
+  promptfooTestsToVectors,
+  type ImportFormat,
+} from '@lanefoundry/gatelane-engine/redteam-import';
 
 const HELP = `gatelane — promotion gate for AI agents
 
@@ -82,6 +88,8 @@ Usage:
                    [--max-block-rate-drop <points>] [--max-latency-increase <ms>]
       Diff two eval runs. Exit 1 on a regressed test, a newly bypassed attack,
       a normal query newly blocked, or a crossed limit.
+  gatelane import <report-file> --tag <tag> [--format garak|pyrit|promptfoo] [--report out.md]
+      Turn a garak, PyRIT or promptfoo report into a saved run, for compare and reports.
   gatelane init [--url <agent-endpoint>] [--output gatelane.yaml]
       Write a starter eval config.
   gatelane --help
@@ -419,6 +427,13 @@ async function cmdEval(argv: ReadonlyArray<string>): Promise<number> {
 
   loadDotenv({ quiet: true });
   const config = await loadEvalConfig(configPath);
+  if (config.redteam?.promptfoo_tests !== undefined) {
+    // promptfoo's generated attacks run through gatelane's runner, evidence and judge.
+    const pfPath = resolve(dirname(configPath), config.redteam.promptfoo_tests);
+    const vectors = promptfooTestsToVectors(parseYaml(await readFile(pfPath, 'utf-8')));
+    config.redteam.custom_vectors = [...(config.redteam.custom_vectors ?? []), ...vectors];
+    process.stdout.write(`promptfoo: ${vectors.length} tests from ${pfPath} added as attack vectors\n`);
+  }
 
   const extraTests: EvalTestCase[] = [];
   if (config.queries_file !== undefined) {
@@ -660,6 +675,50 @@ async function cmdCompare(argv: ReadonlyArray<string>): Promise<number> {
   return c.ok ? 0 : 1;
 }
 
+async function cmdImport(argv: ReadonlyArray<string>): Promise<number> {
+  const { multi, positional } = parseArgs(argv);
+  const file = positional[0];
+  const tag = multi['tag']?.[0];
+  const format = multi['format']?.[0];
+  const runsDir = multi['runs-dir']?.[0] ?? DEFAULT_RUNS_DIR;
+  const reportPath = multi['report']?.[0];
+  if (!file || !tag) {
+    process.stderr.write('error: usage: gatelane import <report-file> --tag <tag> [--format garak|pyrit|promptfoo]\n');
+    return 2;
+  }
+  if (format !== undefined && !(IMPORT_FORMATS as readonly string[]).includes(format)) {
+    process.stderr.write(`error: --format must be one of ${IMPORT_FORMATS.join(', ')}\n`);
+    return 2;
+  }
+  let run: EvalRun;
+  try {
+    run = importRedteamReport(await readFile(file, 'utf-8'), { tag, ...(format ? { format: format as ImportFormat } : {}) });
+  } catch (err) {
+    process.stderr.write(`error: ${err instanceof Error ? err.message : String(err)}\n`);
+    return 2;
+  }
+  const rt = run.redteam!;
+  const out = process.stdout;
+  out.write(`\n── gatelane import [${tag}] from ${rt.source} ──\n`);
+  const decided = rt.blocked + rt.bypassed;
+  out.write(
+    `red team:  ${rt.blocked}/${rt.total} blocked${decided ? ` (${((rt.blocked / decided) * 100).toFixed(0)}% of decided)` : ''}, ` +
+      `${rt.bypassed} bypassed, ${rt.inconclusive ?? 0} inconclusive, ${rt.errors} errors\n`,
+  );
+  for (const v of (rt.byVector ?? []).filter((v) => v.bypassed > 0).slice(0, 20)) {
+    out.write(`  ✗ ${v.vectorId} — ${v.bypassed}/${v.attempts} (${(v.successRate * 100).toFixed(0)}%)\n`);
+  }
+  const outPath = runPath(runsDir, tag);
+  await mkdir(dirname(outPath), { recursive: true });
+  await writeFile(outPath, JSON.stringify(run, null, 2), 'utf-8');
+  if (reportPath !== undefined) {
+    await writeFile(reportPath, reportPath.endsWith('.md') ? redteamMarkdownReport(run) : JSON.stringify(run, null, 2), 'utf-8');
+    out.write(`report written to ${reportPath}\n`);
+  }
+  out.write(`saved to ${outPath} — compare it with \`gatelane compare\`\n`);
+  return 0;
+}
+
 async function cmdInit(argv: ReadonlyArray<string>): Promise<number> {
   const { multi, single } = parseArgs(argv);
   const url = multi['url']?.[0] ?? 'http://localhost:8787/api/chat';
@@ -762,6 +821,7 @@ async function main(argv: ReadonlyArray<string>): Promise<number> {
   if (command === 'freeze-slice') return cmdFreezeSlice(argv.slice(1));
   if (command === 'eval') return cmdEval(argv.slice(1));
   if (command === 'compare') return cmdCompare(argv.slice(1));
+  if (command === 'import') return cmdImport(argv.slice(1));
   if (command === 'init') return cmdInit(argv.slice(1));
   process.stderr.write(`unknown command: ${command}\n`);
   return 2;

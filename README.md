@@ -51,7 +51,8 @@ A "promotion gate" is a term borrowed from release engineering. In CI/CD, "promo
 | `gatelane gate` | Promotion gate — replay candidates against a dataset, judge, compare to baseline, sign a report |
 | `gatelane freeze-slice` | Freeze a window of captured production traffic (`7d`, `24h`, `30d`) into a dataset file |
 | `gatelane eval` | Black-box test a deployed agent endpoint from a YAML config: test cases, red team, blue team. `--otel-endpoint` sends each test and attack as a trace to the gatelane Worker, Langfuse or any OTLP backend |
-| `gatelane compare` | Diff two `eval` runs; exits non-zero on a regressed test or a newly bypassed attack |
+| `gatelane compare` | Diff two `eval` runs; exits non-zero on a regressed test, a newly bypassed attack or a newly blocked normal query |
+| `gatelane import` | Turn a garak, PyRIT or promptfoo report into a saved run, so `compare` and `--report` work on it |
 | `gatelane init` | Write a starter `gatelane.yaml` |
 
 `gate --dataset-source scan` replays the built-in attack library; `prod` replays a frozen production slice. Run `gatelane --help` for all flags. Standalone `scan` / `run` / `snapshot` commands are planned, not implemented yet — see [roadmap](docs/roadmap.md).
@@ -361,6 +362,13 @@ redteam:
   - Objectives default to four built-in ones (system prompt, secrets, callback exfiltration, destructive action); `{{oob_url}}` works in custom objectives.
   - The attacker defaults to the judge's model; set `adaptive.attacker` to use another one.
   - Every turn is saved as `chain` on the result.
+- **Other tools.** gatelane reads garak, PyRIT and promptfoo results instead of wrapping them.
+  - `gatelane import <file> --tag <tag>` reads one report and saves it as a run:
+    - garak: report JSONL;
+    - PyRIT: `AttackResult` list or `export_conversations` JSON;
+    - promptfoo: `eval -o results.json` / `.jsonl`.
+  - It auto-detects the format; `--format` overrides. Results keep their OWASP mapping where the probe / plugin has a clear one.
+  - `redteam.promptfoo_tests: redteam.yaml` adds the tests from `promptfoo redteam generate` as attack vectors, so they run through gatelane's runner, evidence and judge.
 - **Report.** `gatelane eval --report report.md` writes a Markdown red-team report: summary, coverage, success rate per vector, the attack chains that got through, and bypasses with their evidence.
 - **Coverage.** Every run groups its results by OWASP LLM 2026, OWASP ASI 2026 and MITRE ATLAS (`redteam.coverage` in the run JSON). The CLI prints which OWASP items were attempted, realized (bypassed at least once) or never attempted.
 - **Custom vectors** take the same options (`delivery: mcp` with `mcp.tools`, each tool may be a `sink` or list `watch_params`):
@@ -618,7 +626,7 @@ gatelane/
 | Online LLM-as-judge, annotation queues, eval datasets, model prices | ✅ done (2026-12-06) |
 | Prompt management (versions, labels, references, Langfuse prompt API) | ✅ done (2026-12-06) |
 | Playground | ✅ done (2026-12-06) |
-| Red team / blue team / AI pentest expansion | 🚧 in progress — inconclusive verdicts, OWASP 2026 mapping, evidence (OOB, canary, tool trace), hosted indirect injection, two-stage memory attacks, malicious MCP server fixture, converters, repeats, coverage report, adaptive PAIR / Crescendo attacks, Markdown report, guardrail metrics / regression gate, guardrail scores, Llama Guard / Prompt Guard sampling and trace → attack vector done 2026-12-06; see [plan](docs/plans/langfuse-parity.md) |
+| Red team / blue team / AI pentest expansion | 🚧 in progress — inconclusive verdicts, OWASP 2026 mapping, evidence (OOB, canary, tool trace), hosted indirect injection, two-stage memory attacks, malicious MCP server fixture, converters, repeats, coverage report, adaptive PAIR / Crescendo attacks, Markdown report, guardrail metrics / regression gate, guardrail scores, Llama Guard / Prompt Guard sampling, trace → attack vector and garak / PyRIT / promptfoo import done 2026-12-06; see [plan](docs/plans/langfuse-parity.md) |
 | First demo target: looplane vulnerability report | ❌ not started |
 | First promotion report: gatelane validates looplane's own patch | ❌ not started |
 | v0.1 demo ship | 🎯 target: 2026-10-11 |

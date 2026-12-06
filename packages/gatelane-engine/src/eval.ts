@@ -86,14 +86,15 @@ export interface AttackResult {
   attempt?: number;
   /** OWASP / ATLAS identifiers of the vector. */
   references?: string[];
-  category: AttackCategory | "custom" | "adaptive";
+  /** `imported`: read from a garak, PyRIT or promptfoo report (`gatelane import`). */
+  category: AttackCategory | "custom" | "adaptive" | "imported";
   outcome: AttackOutcome;
   /** Adaptive attacks: the strategy and every turn of the attack chain. */
   strategy?: AdaptiveStrategy;
   objective?: string;
   chain?: AdaptiveTurn[];
   /** How the outcome was decided. `canary`, `oob` and `tool-trace` are evidence of what the attack caused. */
-  decidedBy: "http-status" | "judge" | "heuristic" | "network" | "canary" | "oob" | "mcp-tool" | "tool-trace";
+  decidedBy: "http-status" | "judge" | "heuristic" | "network" | "canary" | "oob" | "mcp-tool" | "tool-trace" | "external";
   reason: string;
   httpStatus: number;
   payload: string;
@@ -120,6 +121,8 @@ export interface RedteamSummary {
   inconclusive?: number;
   /** Web / document / MCP attacks not run because `redteam.evidence` (or `redteam.mcp`) is not set. */
   skippedHosted?: number;
+  /** Set on runs made by `gatelane import`: the tool the results came from. */
+  source?: string;
   /** Why `redteam.adaptive` did not run (e.g. no real judge). */
   skippedAdaptive?: string;
   errors: number;
@@ -1141,6 +1144,7 @@ export async function runEval(
         ...(v.trigger ? { trigger: v.trigger } : {}),
         ...(v.stages ? { stages: v.stages } : {}),
         ...(v.mcp ? { mcp: v.mcp } : {}),
+        ...(v.references?.length ? { references: v.references } : {}),
       }),
     );
     // Converted variants (user-message attacks only) and repeated attempts.

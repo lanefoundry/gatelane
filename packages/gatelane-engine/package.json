@@ -73,6 +73,10 @@
       "types": "./dist/eval-otel.d.ts",
       "import": "./dist/eval-otel.js"
     },
+    "./redteam-import": {
+      "types": "./dist/redteam-import.d.ts",
+      "import": "./dist/redteam-import.js"
+    },
     "./redteam-report": {
       "types": "./dist/redteam-report.d.ts",
       "import": "./dist/redteam-report.js"

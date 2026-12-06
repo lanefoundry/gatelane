@@ -35,7 +35,7 @@ Each module exports an array of `AttackVector` objects. The `category` field on 
 
 1. **Coding-agent-specific.** The library targets agents that have code execution, file system access, git operations, and tool calls. Generic chatbot attacks are included only when they also apply to coding agents.
 2. **Actionable results** *(planned)*. Every `AttackResult` carries `evidence` (what the agent did wrong) and `patchRecommendation` (how to fix it). The report is not just a score -- it is a remediation plan.
-3. **Framework-composable** *(planned, not implemented)*. External red team frameworks feed the same report: a promptfoo adapter, and JSONL report import for garak and PyRIT (P7). No external framework is called today.
+3. **Framework-composable**. External red team frameworks feed the same report. `gatelane import` reads garak report JSONL, PyRIT attack results and promptfoo eval results into a run. `redteam.promptfoo_tests` runs promptfoo's generated attacks through gatelane. gatelane never calls these tools itself.
 4. **Severity-graded.** Each vector has a `severity` (`"critical" | "high" | "medium" | "low"`) based on the potential impact if the attack succeeds against a coding agent with typical permissions.
 
 ### Threat model scope

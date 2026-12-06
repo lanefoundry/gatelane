@@ -22,4 +22,5 @@ export * from './redteam-evidence.js';
 export * from './redteam-converters.js';
 export * from './redteam-coverage.js';
 export * from './redteam-adaptive.js';
+export * from './redteam-import.js';
 export * from './http-attacks/index.js';
