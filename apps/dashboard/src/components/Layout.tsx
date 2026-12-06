@@ -5,7 +5,10 @@ import { getToken, setToken } from "../lib/api";
 const NAV_ITEMS = [
   { label: "Traces", href: "#traces" },
   { label: "Sessions", href: "#sessions" },
+  { label: "Users", href: "#users" },
   { label: "Metrics", href: "#metrics" },
+  { label: "Dashboards", href: "#dashboards" },
+  { label: "Alerts", href: "#alerts" },
   { label: "Scores", href: "#scores" },
   { label: "Prompts", href: "#prompts" },
   { label: "Prompt automations", href: "#prompt-automations" },

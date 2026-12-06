@@ -444,8 +444,17 @@ export interface TraceFilter {
   environment?: string;
   since?: string;
   until?: string;
+  /** Case-insensitive substring match on id, name, user id and session id. */
+  search?: string;
+  /** Also match trace and observation input, output and metadata (slower: no index). */
+  searchContent?: boolean;
   limit?: number;
   offset?: number;
+}
+
+/** A LIKE pattern for `contains`, with %, _ and \ escaped (use with ESCAPE '\'). */
+export function likeContains(s: string): string {
+  return `%${s.replace(/[\\%_]/g, (m) => `\\${m}`)}%`;
 }
 
 /** Trace list with per-trace rollups (observation count, tokens, cost, latency). */
@@ -461,6 +470,18 @@ export async function listTraces(env: Env, f: TraceFilter): Promise<Record<strin
   for (const tag of f.tags ?? []) {
     clauses.push("EXISTS (SELECT 1 FROM json_each(t.tags) WHERE json_each.value = ?)");
     params.push(tag);
+  }
+  const search = f.search?.trim();
+  if (search) {
+    const p = likeContains(search);
+    const ors = ["t.id", "t.name", "t.user_id", "t.session_id"].map((col) => `${col} LIKE ? ESCAPE '\\'`);
+    params.push(p, p, p, p);
+    if (f.searchContent) {
+      ors.push(...["t.input", "t.output", "t.metadata"].map((col) => `${col} LIKE ? ESCAPE '\\'`));
+      ors.push(`EXISTS (SELECT 1 FROM observations so WHERE so.trace_id = t.id AND (so.input LIKE ? ESCAPE '\\' OR so.output LIKE ? ESCAPE '\\' OR so.name LIKE ? ESCAPE '\\' OR so.status_message LIKE ? ESCAPE '\\' OR so.metadata LIKE ? ESCAPE '\\'))`);
+      params.push(p, p, p, p, p, p, p, p);
+    }
+    clauses.push(`(${ors.join(" OR ")})`);
   }
   const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
   const limit = Math.min(Math.max(f.limit ?? 50, 1), 500);
@@ -551,6 +572,45 @@ export async function listSessions(
     firstAt: r.first_at,
     lastAt: r.last_at,
     userIds: (parseJson(r.user_ids, []) as unknown[]).filter((u) => u !== null),
+  }));
+}
+
+/** Users seen in traces, with rollups (Langfuse's Users page). */
+export async function listUsers(
+  env: Env,
+  f: { search?: string; since?: string; limit?: number; offset?: number; userId?: string },
+): Promise<Record<string, unknown>[]> {
+  const clauses = ["t.user_id IS NOT NULL"];
+  const params: unknown[] = [];
+  if (f.userId) { clauses.push("t.user_id = ?"); params.push(f.userId); }
+  if (f.search?.trim()) { clauses.push("t.user_id LIKE ? ESCAPE '\\'"); params.push(likeContains(f.search.trim())); }
+  if (f.since) { clauses.push("t.timestamp >= ?"); params.push(f.since); }
+  const limit = Math.min(Math.max(f.limit ?? 50, 1), 500);
+  const { results } = await env.DB.prepare(
+    `SELECT t.user_id, COUNT(*) AS trace_count, COUNT(DISTINCT t.session_id) AS session_count,
+       MIN(t.timestamp) AS first_at, MAX(t.timestamp) AS last_at,
+       SUM(o.tokens_in) AS tokens_in, SUM(o.tokens_out) AS tokens_out, SUM(o.cost_usd) AS cost_usd,
+       SUM(o.observation_count) AS observation_count, SUM(o.error_count) AS error_count
+     FROM traces t LEFT JOIN (
+       SELECT trace_id, SUM(tokens_in) AS tokens_in, SUM(tokens_out) AS tokens_out, SUM(cost_usd) AS cost_usd,
+              COUNT(*) AS observation_count, SUM(level = 'ERROR') AS error_count
+       FROM observations GROUP BY trace_id
+     ) o ON o.trace_id = t.id
+     WHERE ${clauses.join(" AND ")}
+     GROUP BY t.user_id ORDER BY last_at DESC LIMIT ? OFFSET ?`,
+  )
+    .bind(...params, limit, Math.max(f.offset ?? 0, 0))
+    .all<Row>();
+  return results.map((r) => ({
+    id: r.user_id,
+    traceCount: r.trace_count,
+    sessionCount: r.session_count,
+    observationCount: r.observation_count ?? 0,
+    errorCount: r.error_count ?? 0,
+    firstAt: r.first_at,
+    lastAt: r.last_at,
+    usage: { input: r.tokens_in ?? null, output: r.tokens_out ?? null },
+    costUsd: r.cost_usd ?? null,
   }));
 }
 

@@ -70,6 +70,8 @@ The Worker also runs an LLM observability and eval backend that speaks Langfuse'
 |---|---|
 | Tracing | OTLP/HTTP (protobuf or JSON, gzip) at `/api/public/otel/v1/traces` and `/v1/otel/v1/traces`; Langfuse-style batch ingestion at `/v1/ingestion`. Reads `langfuse.*`, OpenTelemetry GenAI and OpenInference attributes, NeMo Guardrails rails. Traces, nested observations, sessions, usage and cost breakdowns. |
 | Metrics | Daily count, tokens, cost, average and p95 latency per model. Cost is inferred from tokens when missing, with your own model prices taking precedence. Each usage bucket has its own price: cache reads, cache writes, reasoning. |
+| Dashboards and alerts | Langfuse's Metrics API v2 (`/api/public/v2/metrics`: observation and score views, dimensions, filters, sum / avg / percentiles / histogram, time buckets). Custom dashboards of line, bar, number and table widgets. Alert rules on any metric over a rolling window, notifying Slack or a signed webhook when they fire and resolve. |
+| Users and search | Users page with traces, sessions, errors, tokens and cost per user. Trace search over ids, names, users and sessions, or full text over input, output and metadata. |
 | Scores | Numeric, categorical, boolean, text and correction scores on traces, observations and sessions; score configs validate them. |
 | Online LLM-as-judge | Evaluators filter and sample new traces or observations and score them on a cron; backfill on demand. |
 | Human annotation | Annotation queues over traces, observations and sessions. |
@@ -574,10 +576,14 @@ Tracing and scores:
 |---|---|---|
 | POST | `/v1/otel/v1/traces`, `/api/public/otel/v1/traces` | OTLP/HTTP traces (protobuf or JSON) |
 | POST | `/v1/ingestion` | Batch events: trace, observation and score create / update |
-| GET | `/v1/traces`, `/v1/traces/:id` | Traces (filter by user, session, tag, name, time) / one trace with its observation tree and scores |
+| GET | `/v1/traces`, `/v1/traces/:id` | Traces (filter by user, session, tag, name, time; `search`, with `searchType=content` for full text) / one trace with its observation tree and scores |
+| GET | `/v1/users`, `/v1/users/:id` | Users seen in traces, with rollups |
 | GET | `/v1/sessions`, `/v1/sessions/:id` | Sessions |
 | GET / POST | `/v1/scores` | Scores |
 | GET | `/v1/metrics/daily` | Daily metrics per model |
+| GET / POST | `/v1/metrics/query` (also `GET /api/public/v2/metrics?query=`) | Metrics API v2 query |
+| GET / POST / PUT / DELETE | `/v1/dashboards[/:id]` | Custom dashboards (widgets are Metrics API v2 queries) |
+| GET / POST / PATCH / DELETE | `/v1/alerts[/:id]`, `POST /v1/alerts/:id/test`, `GET /v1/alerts/:id/events`, `POST /v1/alerts/evaluate` | Alert rules (Slack incoming webhook or signed webhook; URLs encrypted), evaluated by the cron trigger |
 
 Evals:
 

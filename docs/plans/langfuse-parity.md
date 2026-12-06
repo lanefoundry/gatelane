@@ -119,7 +119,10 @@
 - [x] 統計 promote / rollback（2026-12-06，`tests/integration/canary-split.test.ts` 10 tests，dashboard 實測）：Welch 檢定 + O'Brien-Fleming 邊界 + 最小樣本數；promote 需 Δ 信賴區間下界 > `min_delta`（預設 0）；無 `rule` 的 canary 保留 `metric_drop`
 
 ### P9 — 營運面（依研究 01，未排期）
-- [ ] Metrics API v2 與自訂 dashboard、Alerts（Slack / webhook）、全文搜尋、Users 頁
+- [x] Metrics API v2（2026-12-06，`tests/integration/worker-metrics-v2.test.ts`）：Langfuse query object（`/api/public/v2/metrics`），view observations / scores-numeric / scores-boolean / scores-categorical，高基數 dimension 回 400，filter 型別 string / stringOptions / arrayOptions / number / datetime / boolean / null / stringObject（metadata），aggregation 含 p50–p99 與 histogram，時間分桶（auto ≈ 50 桶）補空桶
+- [x] 自訂 dashboard（2026-12-06，migration `0015`）：widget 存 Metrics v2 查詢（不含時間範圍），折線 / 長條 / 數字 / 表格，dashboard 頁可新增、排序、移除 widget 與切換時間範圍；dashboard 實測
+- [x] Alerts（2026-12-06，`tests/integration/worker-alerts.test.ts` 4 tests）：單一指標 + 滾動時間窗 + 門檻，cron 評估，狀態轉換（firing / resolved）才通知，cooldown，Slack incoming webhook 或 HMAC 簽章 webhook（重試 3 次），URL 與 secret 加密；本機 webhook 實測。未用真實 Slack 測試
+- [x] 全文搜尋與 Users 頁（2026-12-06）：`/v1/traces?search=`（id、名稱、user、session；`searchType=content` 再搜 trace 與 observation 的 input / output / metadata，LIKE 跳脫 % _），`/v1/users`、`/v1/users/:id` 與 dashboard Users 頁；資料量大時全文搜尋沒有索引，會掃描
 
 ## 競品研究
 

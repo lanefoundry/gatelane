@@ -174,7 +174,15 @@ stamps it into every `package.json` and into the Python `pyproject.toml`.
   schema; a forced tool on Anthropic); streaming over server-sent events with
   time to first token; runs recorded as traces linked to the prompt version
   (migration `0014`).
-- D1 migrations `0003`–`0014`. Apply them before deploying this release.
+- Metrics API v2 (`/api/public/v2/metrics`, `/v1/metrics/query`): observation
+  and score views, dimensions, Langfuse filter types, sum / avg / min / max /
+  p50–p99 / histogram, time buckets with empty buckets filled.
+- Custom dashboards (line, bar, number, table widgets) and alert rules that
+  notify Slack or a signed webhook when a metric crosses a threshold and when
+  it recovers, evaluated by the cron trigger (migration `0015`).
+- Users page and API; trace search over ids and names, or full text over
+  input, output and metadata.
+- D1 migrations `0003`–`0015`. Apply them before deploying this release.
 - `docs/research/competitive/` — competitive research on Langfuse,
   observability and eval tools, red team, guardrails and AI pentest.
 
