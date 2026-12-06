@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { getToken, setToken } from "../lib/api";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { getEnvironment, getEnvironments, getProject, getProjects, getToken, setEnvironment, setProject, setToken, whoami } from "../lib/api";
 
 const NAV_ITEMS = [
   { label: "Traces", href: "#traces" },
@@ -24,6 +24,7 @@ const NAV_ITEMS = [
   { label: "Canary", href: "#canary" },
   { label: "Scan", href: "#scan" },
   { label: "Audit Log", href: "#audit-log" },
+  { label: "Projects", href: "#projects" },
 ];
 
 export function Layout({ children, current }: { children: ReactNode; current: string }) {
@@ -39,6 +40,7 @@ export function Layout({ children, current }: { children: ReactNode; current: st
         <div style={{ padding: "0 20px 24px", fontSize: 18, fontWeight: 700, letterSpacing: -0.5 }}>
           gatelane
         </div>
+        <ScopeSwitcher />
         {NAV_ITEMS.map((item) => (
           <a
             key={item.href}
@@ -106,5 +108,64 @@ function TokenField() {
         {saved ? "Saved" : "Save"}
       </button>
     </form>
+  );
+}
+
+const selectStyle = {
+  width: "100%", padding: "6px 8px", fontSize: 12, borderRadius: 4,
+  border: "1px solid #374151", background: "#1f2937", color: "#f9fafb",
+} as const;
+const labelStyle = { display: "block", fontSize: 11, color: "#9ca3af", marginBottom: 4 } as const;
+
+/**
+ * Project and environment for every page. The admin token can switch projects;
+ * a project API key is fixed to its own project (shown, not switchable).
+ */
+function ScopeSwitcher() {
+  const queryClient = useQueryClient();
+  const [project, setProj] = useState(getProject());
+  const [environment, setEnv] = useState(getEnvironment());
+  const me = useQuery({ queryKey: ["whoami", project], queryFn: whoami, retry: false });
+  const projects = useQuery({ queryKey: ["projects"], queryFn: getProjects, retry: false, enabled: me.data?.kind === "admin" || me.data?.kind === "capture" });
+  const envs = useQuery({ queryKey: ["environments", project], queryFn: getEnvironments, retry: false, enabled: !!me.data });
+
+  const refresh = () => void queryClient.resetQueries({ predicate: (q) => q.queryKey[0] !== "projects" });
+  const pickProject = (id: string) => {
+    setProject(id);
+    setProj(id);
+    setEnvironment("");
+    setEnv("");
+    refresh();
+  };
+  const pickEnv = (env: string) => {
+    setEnvironment(env);
+    setEnv(env);
+    refresh();
+  };
+
+  const current = me.data?.projectId ?? (project || "default");
+  const envNames = new Set((envs.data?.environments ?? []).map((e) => e.name));
+  if (environment) envNames.add(environment);
+
+  return (
+    <div style={{ padding: "0 20px 16px", display: "grid", gap: 10 }}>
+      <div>
+        <label htmlFor="project" style={labelStyle}>Project</label>
+        {projects.data ? (
+          <select id="project" value={current} onChange={(e) => pickProject(e.target.value)} style={selectStyle}>
+            {projects.data.projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+        ) : (
+          <div style={{ fontSize: 13, color: "#f9fafb" }}>{me.data ? current : "—"}</div>
+        )}
+      </div>
+      <div>
+        <label htmlFor="environment" style={labelStyle}>Environment</label>
+        <select id="environment" value={environment} onChange={(e) => pickEnv(e.target.value)} style={selectStyle}>
+          <option value="">All environments</option>
+          {[...envNames].map((n) => <option key={n} value={n}>{n}</option>)}
+        </select>
+      </div>
+    </div>
   );
 }

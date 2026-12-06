@@ -12,7 +12,7 @@
  */
 import { Hono } from "hono";
 import type { Env } from "./types.js";
-import { requireToken } from "./tracing-api.js";
+import { projectOf, requireProject, type AppEnv } from "./auth.js";
 import { ValidationError } from "./tracing-store.js";
 
 type Row = Record<string, unknown>;
@@ -160,15 +160,15 @@ delete DEFS["scores-categorical"].measures.value;
 
 const MAX_ROWS = 200_000;
 
-async function loadRows(env: Env, view: View, from: string, to: string): Promise<Row[]> {
+async function loadRows(env: Env, projectId: string, view: View, from: string, to: string): Promise<Row[]> {
   if (view === "observations") {
     const { results } = await env.DB.prepare(
       `SELECT o.*, t.name AS trace_name, t.tags AS trace_tags, t.release AS trace_release, t.version AS trace_version,
               t.user_id AS trace_user_id, t.session_id AS trace_session_id,
               (SELECT COUNT(*) FROM scores s WHERE s.observation_id = o.id) AS score_count
        FROM observations o LEFT JOIN traces t ON t.id = o.trace_id
-       WHERE o.start_time >= ? AND o.start_time < ? LIMIT ${MAX_ROWS}`,
-    ).bind(from, to).all<Row>();
+       WHERE o.project_id = ? AND o.start_time >= ? AND o.start_time < ? LIMIT ${MAX_ROWS}`,
+    ).bind(projectId, from, to).all<Row>();
     return results;
   }
   const types = view === "scores-numeric" ? "('NUMERIC', 'BOOLEAN')" : view === "scores-boolean" ? "('BOOLEAN')" : "('CATEGORICAL')";
@@ -176,8 +176,8 @@ async function loadRows(env: Env, view: View, from: string, to: string): Promise
     `SELECT s.*, t.name AS trace_name, t.tags AS trace_tags, t.release AS trace_release, t.version AS trace_version,
             t.user_id AS trace_user_id, t.session_id AS trace_session_id, t.environment AS trace_environment, o.name AS observation_name
      FROM scores s LEFT JOIN traces t ON t.id = s.trace_id LEFT JOIN observations o ON o.id = s.observation_id
-     WHERE s.data_type IN ${types} AND s.timestamp >= ? AND s.timestamp < ? LIMIT ${MAX_ROWS}`,
-  ).bind(from, to).all<Row>();
+     WHERE s.project_id = ? AND s.data_type IN ${types} AND s.timestamp >= ? AND s.timestamp < ? LIMIT ${MAX_ROWS}`,
+  ).bind(projectId, from, to).all<Row>();
   return results;
 }
 
@@ -385,9 +385,9 @@ function aggregate(values: number[], agg: Aggregation, bins: number): number | [
   }
 }
 
-export async function runMetricsQuery(env: Env, q: MetricsQuery): Promise<{ data: Row[] }> {
+export async function runMetricsQuery(env: Env, projectId: string, q: MetricsQuery): Promise<{ data: Row[] }> {
   const def = DEFS[q.view];
-  const rows = (await loadRows(env, q.view, q.fromTimestamp, q.toTimestamp)).filter((r) => (q.filters ?? []).every((f) => matches(def, r, f)));
+  const rows = (await loadRows(env, projectId, q.view, q.fromTimestamp, q.toTimestamp)).filter((r) => (q.filters ?? []).every((f) => matches(def, r, f)));
   const dims = (q.dimensions ?? []).map((d) => d.field);
   const g = q.timeDimension ? resolveGranularity(q.timeDimension.granularity, q.fromTimestamp, q.toTimestamp) : null;
   const groups = new Map<string, { key: Row; rows: Row[] }>();
@@ -450,9 +450,9 @@ export async function runMetricsQuery(env: Env, q: MetricsQuery): Promise<{ data
 
 // --- API ------------------------------------------------------------------------------
 
-export const metricsV2Api = new Hono<{ Bindings: Env }>();
-metricsV2Api.use("/metrics", requireToken);
-metricsV2Api.use("/metrics/query", requireToken);
+export const metricsV2Api = new Hono<AppEnv>();
+metricsV2Api.use("/metrics", requireProject);
+metricsV2Api.use("/metrics/query", requireProject);
 metricsV2Api.onError((err, c) => {
   if (err instanceof ValidationError || err instanceof SyntaxError) return c.json({ error: err.message }, 400);
   throw err;
@@ -464,7 +464,7 @@ const fromQueryParam = (s: string | undefined) => {
 };
 
 // Langfuse: GET /api/public/v2/metrics?query=…
-metricsV2Api.get("/metrics", async (c) => c.json(await runMetricsQuery(c.env, fromQueryParam(c.req.query("query")))));
+metricsV2Api.get("/metrics", async (c) => c.json(await runMetricsQuery(c.env, projectOf(c), fromQueryParam(c.req.query("query")))));
 // gatelane: /v1/metrics/query
-metricsV2Api.get("/metrics/query", async (c) => c.json(await runMetricsQuery(c.env, fromQueryParam(c.req.query("query")))));
-metricsV2Api.post("/metrics/query", async (c) => c.json(await runMetricsQuery(c.env, parseQuery(await c.req.json()))));
+metricsV2Api.get("/metrics/query", async (c) => c.json(await runMetricsQuery(c.env, projectOf(c), fromQueryParam(c.req.query("query")))));
+metricsV2Api.post("/metrics/query", async (c) => c.json(await runMetricsQuery(c.env, projectOf(c), parseQuery(await c.req.json()))));

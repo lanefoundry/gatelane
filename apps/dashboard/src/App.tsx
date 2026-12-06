@@ -22,6 +22,7 @@ import { AlertsPage } from "./pages/Alerts";
 import { UsersPage, UserDetailPage } from "./pages/Users";
 import { PromptsPage, PromptDetailPage } from "./pages/Prompts";
 import { PlaygroundPage } from "./pages/Playground";
+import { ProjectsPage } from "./pages/Projects";
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 1 } },
@@ -68,6 +69,7 @@ function Router() {
     case "#canary": return <CanaryPage />;
     case "#scan": return <ScanPage />;
     case "#audit-log": return <AuditLogPage />;
+    case "#projects": return <ProjectsPage />;
     default: return <TracesPage query={new URLSearchParams()} />;
   }
 }

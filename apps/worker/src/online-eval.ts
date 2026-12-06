@@ -249,6 +249,8 @@ export async function classifyText(env: Env, ev: Evaluator, text: string, fetchI
 }
 
 interface Candidate {
+  /** The trace's project: the score is written there (evaluators are instance-wide until M2). */
+  projectId: string;
   traceId: string;
   /** '' for trace-level jobs. */
   observationId: string;
@@ -279,24 +281,24 @@ async function candidates(env: Env, ev: Evaluator, since: string, until: string,
     if (f.model) { clauses.push("o.model = ?"); params.push(f.model); }
     traceFilterClauses(f, clauses, params);
     const { results } = await env.DB.prepare(
-      `SELECT o.id, o.trace_id FROM observations o
+      `SELECT o.id, o.trace_id, t.project_id FROM observations o
        JOIN traces t ON t.id = o.trace_id
        LEFT JOIN evaluator_jobs j ON j.evaluator_id = ? AND j.trace_id = o.trace_id AND j.observation_id = o.id
        WHERE ${clauses.join(" AND ")}
        ORDER BY o.start_time ASC LIMIT ?`,
-    ).bind(...params, limit).all<{ id: string; trace_id: string }>();
-    return results.map((r) => ({ traceId: r.trace_id, observationId: r.id }));
+    ).bind(...params, limit).all<{ id: string; trace_id: string; project_id: string }>();
+    return results.map((r) => ({ projectId: r.project_id, traceId: r.trace_id, observationId: r.id }));
   }
   const clauses = ["t.timestamp >= ?", "t.timestamp <= ?", PENDING()];
   const params: unknown[] = [ev.id, since, until];
   traceFilterClauses(f, clauses, params);
   const { results } = await env.DB.prepare(
-    `SELECT t.id FROM traces t
+    `SELECT t.id, t.project_id FROM traces t
      LEFT JOIN evaluator_jobs j ON j.evaluator_id = ? AND j.trace_id = t.id AND j.observation_id = ''
      WHERE ${clauses.join(" AND ")}
      ORDER BY t.timestamp ASC LIMIT ?`,
-  ).bind(...params, limit).all<{ id: string }>();
-  return results.map((r) => ({ traceId: r.id, observationId: "" }));
+  ).bind(...params, limit).all<{ id: string; project_id: string }>();
+  return results.map((r) => ({ projectId: r.project_id, traceId: r.id, observationId: "" }));
 }
 
 /** An object whose judge call failed is retried on later runs until this many attempts. */
@@ -373,7 +375,7 @@ export async function runEvaluator(
         ({ value, reasoning } = ev.replyFormat === "llama-guard" ? parseLlamaGuardReply(res.content, ev.scoreDataType) : parseJudgeReply(res.content, ev.scoreDataType));
         costUsd = res.cost_usd;
       }
-      const scoreId = await insertScore(env, {
+      const scoreId = await insertScore(env, cand.projectId, {
         traceId: cand.traceId,
         observationId: cand.observationId || null,
         name: ev.scoreName,
@@ -396,7 +398,7 @@ export async function runEvaluator(
 
 async function loadSubject(env: Env, c: Candidate): Promise<Record<string, unknown>> {
   if (!c.observationId) {
-    const trace = await getTrace(env, c.traceId);
+    const trace = await getTrace(env, c.projectId, c.traceId);
     if (!trace) throw new Error("trace disappeared");
     return trace;
   }

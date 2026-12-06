@@ -56,12 +56,13 @@ export function guardrailDecision(output: unknown, metadata: Record<string, unkn
 /** Record (or update) the `guardrail.blocked` score of one guardrail observation. */
 export async function scoreGuardrailObservation(
   env: Env,
+  projectId: string,
   o: { id: string; traceId: string; name: string | null; output: unknown; metadata: Record<string, unknown>; level: string | null },
 ): Promise<void> {
   const d = guardrailDecision(o.output, o.metadata, o.level);
   if (!d) return;
   try {
-    await insertScore(env, {
+    await insertScore(env, projectId, {
       id: `guardrail-${o.id}`,
       traceId: o.traceId,
       observationId: o.id,

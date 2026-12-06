@@ -121,8 +121,20 @@ function pick<T>(next: T | undefined, prev: T): T {
 // Writes
 // ---------------------------------------------------------------------------
 
-export async function upsertTrace(env: Env, t: TraceInput): Promise<void> {
+/** An id that already belongs to another project: the write is refused, nothing moves. */
+export class ProjectConflictError extends Error {
+  constructor(kind: string, id: string) {
+    super(`${kind} "${id}" belongs to another project`);
+  }
+}
+
+function assertOwner(prev: Row | null | undefined, projectId: string, kind: string, id: string): void {
+  if (prev && prev.project_id !== undefined && prev.project_id !== projectId) throw new ProjectConflictError(kind, id);
+}
+
+export async function upsertTrace(env: Env, projectId: string, t: TraceInput): Promise<void> {
   const prev = await env.DB.prepare("SELECT * FROM traces WHERE id = ?").bind(t.id).first<Row>();
+  assertOwner(prev, projectId, "trace", t.id);
   const prevTags = prev ? (parseJson(prev.tags, []) as string[]) : [];
   const tags = t.tags ? [...new Set([...prevTags, ...t.tags])] : prevTags;
   const prevMeta = prev ? (parseJson(prev.metadata, {}) as Record<string, unknown>) : {};
@@ -132,8 +144,8 @@ export async function upsertTrace(env: Env, t: TraceInput): Promise<void> {
   await env.DB.prepare(
     `INSERT OR REPLACE INTO traces
       (id, name, user_id, session_id, tags, metadata, input, output, release, version,
-       environment, timestamp, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       environment, timestamp, created_at, updated_at, project_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
       t.id,
@@ -150,6 +162,7 @@ export async function upsertTrace(env: Env, t: TraceInput): Promise<void> {
       earliest(t.timestamp, prev?.timestamp as string | undefined) ?? ts,
       (prev?.created_at as string | undefined) ?? ts,
       ts,
+      projectId,
     )
     .run();
 }
@@ -162,22 +175,26 @@ function earliest(a: string | null | undefined, b: string | null | undefined): s
 }
 
 /** Make sure a trace row exists for an observation or score that references it. */
-export async function ensureTrace(env: Env, traceId: string, timestamp?: string | null): Promise<void> {
+export async function ensureTrace(env: Env, projectId: string, traceId: string, timestamp?: string | null): Promise<void> {
+  const prev = await env.DB.prepare("SELECT project_id FROM traces WHERE id = ?").bind(traceId).first<Row>();
+  assertOwner(prev, projectId, "trace", traceId);
+  if (prev) return;
   await env.DB.prepare(
-    `INSERT OR IGNORE INTO traces (id, timestamp) VALUES (?, ?)`,
+    `INSERT OR IGNORE INTO traces (id, timestamp, project_id) VALUES (?, ?, ?)`,
   )
-    .bind(traceId, timestamp ?? nowIso())
+    .bind(traceId, timestamp ?? nowIso(), projectId)
     .run();
 }
 
-export async function upsertObservation(env: Env, o: ObservationInput): Promise<void> {
+export async function upsertObservation(env: Env, projectId: string, o: ObservationInput): Promise<void> {
   const prev = await env.DB.prepare("SELECT * FROM observations WHERE id = ?").bind(o.id).first<Row>();
+  assertOwner(prev, projectId, "observation", o.id);
   const prevMeta = prev ? (parseJson(prev.metadata, {}) as Record<string, unknown>) : {};
   const metadata = o.metadata ? { ...prevMeta, ...o.metadata } : prevMeta;
   const ts = nowIso();
   const startTime = o.startTime ?? (prev?.start_time as string | undefined) ?? ts;
 
-  await ensureTrace(env, o.traceId, startTime);
+  await ensureTrace(env, projectId, o.traceId, startTime);
 
   const p = <T>(next: T | undefined, col: string): T | null =>
     pick(next, (prev?.[col] as T | null | undefined) ?? null);
@@ -203,8 +220,8 @@ export async function upsertObservation(env: Env, o: ObservationInput): Promise<
       (id, trace_id, parent_observation_id, type, name, start_time, end_time, completion_start_time,
        model, model_parameters, input, output, metadata, level, status_message,
        tokens_in, tokens_out, cost_usd, usage_details, cost_details, prompt_name, prompt_version, environment,
-       created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       created_at, updated_at, project_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
       o.id,
@@ -232,13 +249,14 @@ export async function upsertObservation(env: Env, o: ObservationInput): Promise<
       o.environment ?? (prev?.environment as string | undefined) ?? "default",
       (prev?.created_at as string | undefined) ?? ts,
       ts,
+      projectId,
     )
     .run();
 
   const type = o.type ?? (prev?.type as string | undefined) ?? "span";
   if (type === "guardrail") {
     const output = p(toJson(o.output), "output");
-    await scoreGuardrailObservation(env, {
+    await scoreGuardrailObservation(env, projectId, {
       id: o.id,
       traceId: o.traceId,
       name: p(o.name, "name"),
@@ -312,25 +330,33 @@ export async function normalizeScore(
   return { value, stringValue, dataType };
 }
 
-export async function insertScore(env: Env, s: ScoreInput): Promise<string> {
+export async function insertScore(env: Env, projectId: string, s: ScoreInput): Promise<string> {
   const { value, stringValue, dataType } = await normalizeScore(env, s);
   let id = s.id ?? crypto.randomUUID();
+  if (s.id) {
+    const owner = await env.DB.prepare("SELECT project_id FROM scores WHERE id = ?").bind(s.id).first<Row>();
+    assertOwner(owner, projectId, "score", s.id);
+  }
+  if (s.observationId) {
+    const owner = await env.DB.prepare("SELECT project_id FROM observations WHERE id = ?").bind(s.observationId).first<Row>();
+    assertOwner(owner, projectId, "observation", s.observationId);
+  }
   if (dataType === "CORRECTION") {
     // One corrected output per trace / observation: a new one replaces the old.
     const prev = await env.DB.prepare(
-      "SELECT id FROM scores WHERE data_type = 'CORRECTION' AND trace_id = ? AND COALESCE(observation_id, '') = ?",
-    ).bind(s.traceId, s.observationId ?? "").first<{ id: string }>();
+      "SELECT id FROM scores WHERE data_type = 'CORRECTION' AND project_id = ? AND trace_id = ? AND COALESCE(observation_id, '') = ?",
+    ).bind(projectId, s.traceId, s.observationId ?? "").first<{ id: string }>();
     if (prev && !s.id) id = prev.id;
     else if (prev && prev.id !== s.id) await env.DB.prepare("DELETE FROM scores WHERE id = ?").bind(prev.id).run();
   }
   const timestamp = s.timestamp ?? nowIso();
-  if (s.traceId) await ensureTrace(env, s.traceId, timestamp);
+  if (s.traceId) await ensureTrace(env, projectId, s.traceId, timestamp);
 
   await env.DB.prepare(
     `INSERT OR REPLACE INTO scores
       (id, trace_id, observation_id, session_id, name, value, string_value, data_type,
-       source, comment, author, metadata, timestamp, config_id, queue_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       source, comment, author, metadata, timestamp, config_id, queue_id, project_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
       id,
@@ -348,6 +374,7 @@ export async function insertScore(env: Env, s: ScoreInput): Promise<string> {
       timestamp,
       s.configId ?? null,
       s.queueId ?? null,
+      projectId,
     )
     .run();
   return id;
@@ -458,9 +485,9 @@ export function likeContains(s: string): string {
 }
 
 /** Trace list with per-trace rollups (observation count, tokens, cost, latency). */
-export async function listTraces(env: Env, f: TraceFilter): Promise<Record<string, unknown>[]> {
-  const clauses: string[] = [];
-  const params: unknown[] = [];
+export async function listTraces(env: Env, projectId: string, f: TraceFilter): Promise<Record<string, unknown>[]> {
+  const clauses: string[] = ["t.project_id = ?"];
+  const params: unknown[] = [projectId];
   if (f.userId) { clauses.push("t.user_id = ?"); params.push(f.userId); }
   if (f.sessionId) { clauses.push("t.session_id = ?"); params.push(f.sessionId); }
   if (f.name) { clauses.push("t.name = ?"); params.push(f.name); }
@@ -483,7 +510,7 @@ export async function listTraces(env: Env, f: TraceFilter): Promise<Record<strin
     }
     clauses.push(`(${ors.join(" OR ")})`);
   }
-  const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+  const where = `WHERE ${clauses.join(" AND ")}`;
   const limit = Math.min(Math.max(f.limit ?? 50, 1), 500);
   const offset = Math.max(f.offset ?? 0, 0);
 
@@ -516,8 +543,8 @@ export async function listTraces(env: Env, f: TraceFilter): Promise<Record<strin
   }));
 }
 
-export async function getTrace(env: Env, id: string): Promise<Record<string, unknown> | null> {
-  const row = await env.DB.prepare("SELECT * FROM traces WHERE id = ?").bind(id).first<Row>();
+export async function getTrace(env: Env, projectId: string, id: string): Promise<Record<string, unknown> | null> {
+  const row = await env.DB.prepare("SELECT * FROM traces WHERE id = ? AND project_id = ?").bind(id, projectId).first<Row>();
   if (!row) return null;
   const [obs, scores] = await Promise.all([
     env.DB.prepare("SELECT * FROM observations WHERE trace_id = ? ORDER BY start_time ASC")
@@ -551,11 +578,13 @@ export function buildTree(observations: ReadonlyArray<Record<string, unknown>>):
 
 export async function listSessions(
   env: Env,
-  f: { userId?: string; since?: string; limit?: number; offset?: number },
+  projectId: string,
+  f: { userId?: string; environment?: string; since?: string; limit?: number; offset?: number },
 ): Promise<Record<string, unknown>[]> {
-  const clauses = ["session_id IS NOT NULL"];
-  const params: unknown[] = [];
+  const clauses = ["project_id = ?", "session_id IS NOT NULL"];
+  const params: unknown[] = [projectId];
   if (f.userId) { clauses.push("user_id = ?"); params.push(f.userId); }
+  if (f.environment) { clauses.push("environment = ?"); params.push(f.environment); }
   if (f.since) { clauses.push("timestamp >= ?"); params.push(f.since); }
   const limit = Math.min(Math.max(f.limit ?? 50, 1), 500);
   const { results } = await env.DB.prepare(
@@ -578,10 +607,12 @@ export async function listSessions(
 /** Users seen in traces, with rollups (Langfuse's Users page). */
 export async function listUsers(
   env: Env,
-  f: { search?: string; since?: string; limit?: number; offset?: number; userId?: string },
+  projectId: string,
+  f: { search?: string; environment?: string; since?: string; limit?: number; offset?: number; userId?: string },
 ): Promise<Record<string, unknown>[]> {
-  const clauses = ["t.user_id IS NOT NULL"];
-  const params: unknown[] = [];
+  const clauses = ["t.project_id = ?", "t.user_id IS NOT NULL"];
+  const params: unknown[] = [projectId];
+  if (f.environment) { clauses.push("t.environment = ?"); params.push(f.environment); }
   if (f.userId) { clauses.push("t.user_id = ?"); params.push(f.userId); }
   if (f.search?.trim()) { clauses.push("t.user_id LIKE ? ESCAPE '\\'"); params.push(likeContains(f.search.trim())); }
   if (f.since) { clauses.push("t.timestamp >= ?"); params.push(f.since); }
@@ -594,12 +625,12 @@ export async function listUsers(
      FROM traces t LEFT JOIN (
        SELECT trace_id, SUM(tokens_in) AS tokens_in, SUM(tokens_out) AS tokens_out, SUM(cost_usd) AS cost_usd,
               COUNT(*) AS observation_count, SUM(level = 'ERROR') AS error_count
-       FROM observations GROUP BY trace_id
+       FROM observations WHERE project_id = ? GROUP BY trace_id
      ) o ON o.trace_id = t.id
      WHERE ${clauses.join(" AND ")}
      GROUP BY t.user_id ORDER BY last_at DESC LIMIT ? OFFSET ?`,
   )
-    .bind(...params, limit, Math.max(f.offset ?? 0, 0))
+    .bind(projectId, ...params, limit, Math.max(f.offset ?? 0, 0))
     .all<Row>();
   return results.map((r) => ({
     id: r.user_id,
@@ -614,15 +645,15 @@ export async function listUsers(
   }));
 }
 
-export async function getSession(env: Env, id: string): Promise<Record<string, unknown> | null> {
+export async function getSession(env: Env, projectId: string, id: string): Promise<Record<string, unknown> | null> {
   const { results } = await env.DB.prepare(
-    "SELECT * FROM traces WHERE session_id = ? ORDER BY timestamp ASC",
+    "SELECT * FROM traces WHERE session_id = ? AND project_id = ? ORDER BY timestamp ASC",
   )
-    .bind(id)
+    .bind(id, projectId)
     .all<Row>();
   if (results.length === 0) return null;
-  const scores = await env.DB.prepare("SELECT * FROM scores WHERE session_id = ? ORDER BY timestamp ASC")
-    .bind(id)
+  const scores = await env.DB.prepare("SELECT * FROM scores WHERE session_id = ? AND project_id = ? ORDER BY timestamp ASC")
+    .bind(id, projectId)
     .all<Row>();
   return {
     id,
@@ -633,15 +664,16 @@ export async function getSession(env: Env, id: string): Promise<Record<string, u
 
 export async function listScores(
   env: Env,
+  projectId: string,
   f: { traceId?: string; name?: string; source?: string; since?: string; limit?: number },
 ): Promise<Record<string, unknown>[]> {
-  const clauses: string[] = [];
-  const params: unknown[] = [];
+  const clauses: string[] = ["project_id = ?"];
+  const params: unknown[] = [projectId];
   if (f.traceId) { clauses.push("trace_id = ?"); params.push(f.traceId); }
   if (f.name) { clauses.push("name = ?"); params.push(f.name); }
   if (f.source) { clauses.push("source = ?"); params.push(f.source); }
   if (f.since) { clauses.push("timestamp >= ?"); params.push(f.since); }
-  const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+  const where = `WHERE ${clauses.join(" AND ")}`;
   const limit = Math.min(Math.max(f.limit ?? 100, 1), 1000);
   const { results } = await env.DB.prepare(
     `SELECT * FROM scores ${where} ORDER BY timestamp DESC LIMIT ?`,
@@ -654,12 +686,14 @@ export async function listScores(
 /** Daily usage per model over generations (observations with a model). */
 export async function dailyMetrics(
   env: Env,
-  f: { since?: string; until?: string },
+  projectId: string,
+  f: { since?: string; until?: string; environment?: string },
 ): Promise<Record<string, unknown>[]> {
   const since = f.since ?? new Date(Date.now() - 7 * 86_400_000).toISOString();
-  const params: unknown[] = [since];
+  const params: unknown[] = [projectId, since];
   let untilClause = "";
   if (f.until) { untilClause = "AND start_time < ?"; params.push(f.until); }
+  if (f.environment) { untilClause += " AND environment = ?"; params.push(f.environment); }
 
   const { results } = await env.DB.prepare(
     `SELECT substr(start_time, 1, 10) AS date, COALESCE(model, '(none)') AS model,
@@ -669,7 +703,7 @@ export async function dailyMetrics(
        COALESCE(SUM(cost_usd), 0) AS cost_usd,
        SUM(CASE WHEN level = 'ERROR' THEN 1 ELSE 0 END) AS error_count
      FROM observations
-     WHERE start_time >= ? ${untilClause} AND (model IS NOT NULL OR type = 'generation')
+     WHERE project_id = ? AND start_time >= ? ${untilClause} AND (model IS NOT NULL OR type = 'generation')
      GROUP BY date, model ORDER BY date ASC, model ASC`,
   )
     .bind(...params)
@@ -679,7 +713,7 @@ export async function dailyMetrics(
   const lat = await env.DB.prepare(
     `SELECT substr(start_time, 1, 10) AS date, COALESCE(model, '(none)') AS model, start_time, end_time
      FROM observations
-     WHERE start_time >= ? ${untilClause} AND end_time IS NOT NULL
+     WHERE project_id = ? AND start_time >= ? ${untilClause} AND end_time IS NOT NULL
        AND (model IS NOT NULL OR type = 'generation')
      LIMIT 50000`,
   )

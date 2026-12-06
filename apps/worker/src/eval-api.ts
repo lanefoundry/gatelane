@@ -24,6 +24,7 @@
 import { Hono } from "hono";
 import type { Env } from "./types.js";
 import { requireToken, s, toScoreInput } from "./tracing-api.js";
+import { projectOf } from "./auth.js";
 import { OBSERVATION_TYPES, ValidationError, getTrace, insertScore, normalizeScore, rowToObservation } from "./tracing-store.js";
 import { EVALUATOR_TARGETS, JUDGE_SCORE_TYPES, REPLY_FORMATS, judgeCallerFromEnv, rowToEvaluator, runEvaluator } from "./online-eval.js";
 
@@ -163,13 +164,13 @@ evalApi.post("/eval-datasets/:name/items", async (c) => {
   // Copying from production: the observation's (or trace's) input becomes the
   // item input, and its output the expected output, unless given explicitly.
   if (sourceObservationId) {
-    const row = await c.env.DB.prepare("SELECT * FROM observations WHERE id = ?").bind(sourceObservationId).first<Row>();
+    const row = await c.env.DB.prepare("SELECT * FROM observations WHERE id = ? AND project_id = ?").bind(sourceObservationId, projectOf(c)).first<Row>();
     if (!row) throw new NotFound(`observation "${sourceObservationId}" not found`);
     const o = rowToObservation(row);
     input ??= o.input;
     expected ??= o.output;
   } else if (sourceTraceId) {
-    const t = await getTrace(c.env, sourceTraceId);
+    const t = await getTrace(c.env, projectOf(c), sourceTraceId);
     if (!t) throw new NotFound(`trace "${sourceTraceId}" not found`);
     input ??= t.input;
     expected ??= t.output;
@@ -359,7 +360,7 @@ evalApi.post("/annotation-queues/:id/items", async (c) => {
     const objectId = requireStr(it.objectId, "objectId");
     let traceId: string | null = null;
     if (objectType === "TRACE") {
-      const t = await c.env.DB.prepare("SELECT id FROM traces WHERE id = ?").bind(objectId).first();
+      const t = await c.env.DB.prepare("SELECT id FROM traces WHERE id = ? AND project_id = ?").bind(objectId, projectOf(c)).first();
       if (!t) throw new NotFound(`trace "${objectId}" not found`);
       traceId = objectId;
     } else if (objectType === "OBSERVATION") {
@@ -435,8 +436,13 @@ evalApi.post("/annotation-queues/:id/items/:itemId/complete", async (c) => {
     });
   }
   for (const input of inputs) await normalizeScore(c.env, input);
+  // The score goes to the annotated trace's project (queues are instance-wide until M2).
+  const owner = item.trace_id
+    ? await c.env.DB.prepare("SELECT project_id FROM traces WHERE id = ?").bind(item.trace_id).first<{ project_id: string }>()
+    : null;
+  const projectId = owner?.project_id ?? projectOf(c);
   const ids: string[] = [];
-  for (const input of inputs) ids.push(await insertScore(c.env, input));
+  for (const input of inputs) ids.push(await insertScore(c.env, projectId, input));
   await c.env.DB.prepare(
     "UPDATE annotation_queue_items SET status = 'COMPLETED', completed_by = ?, completed_at = ? WHERE id = ?",
   ).bind(author, now(), item.id).run();

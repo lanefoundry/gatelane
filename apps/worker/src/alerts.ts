@@ -21,7 +21,7 @@
  */
 import { Hono } from "hono";
 import type { Env } from "./types.js";
-import { requireToken } from "./tracing-api.js";
+import { projectOf, requireProject, type AppEnv } from "./auth.js";
 import { ValidationError } from "./tracing-store.js";
 import { parseQuery, runMetricsQuery, type MetricsQuery } from "./metrics-v2.js";
 import { decryptSecret, encryptSecret, EncryptionUnavailable } from "./secrets.js";
@@ -87,7 +87,7 @@ const metricKey = (q: AlertQuery) => `${q.metrics[0]!.aggregation}_${q.metrics[0
 export async function alertValue(env: Env, r: Row, now: Date): Promise<number | null> {
   const q = JSON.parse(String(r.query)) as AlertQuery;
   const from = new Date(now.getTime() - Number(r.window_minutes) * 60e3).toISOString();
-  const { data } = await runMetricsQuery(env, { ...q, fromTimestamp: from, toTimestamp: now.toISOString() });
+  const { data } = await runMetricsQuery(env, String(r.project_id ?? "default"), { ...q, fromTimestamp: from, toTimestamp: now.toISOString() });
   const v = data[0]?.[metricKey(q)];
   return typeof v === "number" && Number.isFinite(v) ? v : q.metrics[0]!.measure === "count" ? 0 : null;
 }
@@ -145,8 +145,10 @@ async function deliver(env: Env, r: Row, status: "firing" | "resolved" | "test",
 }
 
 /** Evaluate every enabled rule (cron trigger). One failing rule does not stop the others. */
-export async function evaluateAlerts(env: Env, now = new Date()) {
-  const { results } = await env.DB.prepare("SELECT * FROM alert_rules WHERE enabled = 1").all<Row>();
+export async function evaluateAlerts(env: Env, now = new Date(), projectId?: string) {
+  const { results } = projectId
+    ? await env.DB.prepare("SELECT * FROM alert_rules WHERE enabled = 1 AND project_id = ?").bind(projectId).all<Row>()
+    : await env.DB.prepare("SELECT * FROM alert_rules WHERE enabled = 1").all<Row>();
   const out: { id: string; value: number | null; state: string; notified: string | null }[] = [];
   for (const r of results) {
     try {
@@ -178,9 +180,12 @@ export async function evaluateAlerts(env: Env, now = new Date()) {
 
 // --- API ------------------------------------------------------------------------------
 
-export const alertsApi = new Hono<{ Bindings: Env }>();
-alertsApi.use("/alerts", requireToken);
-alertsApi.use("/alerts/*", requireToken);
+export const alertsApi = new Hono<AppEnv>();
+alertsApi.use("/alerts", requireProject);
+alertsApi.use("/alerts/*", requireProject);
+
+const ruleOf = (c: { env: Env; req: { param: (k: string) => string } }, projectId: string) =>
+  c.env.DB.prepare("SELECT * FROM alert_rules WHERE id = ? AND project_id = ?").bind(c.req.param("id"), projectId).first<Row>();
 alertsApi.onError((err, c) => {
   if (err instanceof ValidationError || err instanceof SyntaxError) return c.json({ error: err.message }, 400);
   if (err instanceof EncryptionUnavailable) return c.json({ error: err.message }, 503);
@@ -194,11 +199,11 @@ function numberIn(v: unknown, name: string, min: number, max: number): number {
 }
 
 alertsApi.get("/alerts", async (c) => {
-  const { results } = await c.env.DB.prepare("SELECT * FROM alert_rules ORDER BY created_at DESC").all<Row>();
+  const { results } = await c.env.DB.prepare("SELECT * FROM alert_rules WHERE project_id = ? ORDER BY created_at DESC").bind(projectOf(c)).all<Row>();
   return c.json({ alerts: results.map(toAlert) });
 });
 
-alertsApi.post("/alerts/evaluate", async (c) => c.json({ results: await evaluateAlerts(c.env) }));
+alertsApi.post("/alerts/evaluate", async (c) => c.json({ results: await evaluateAlerts(c.env, new Date(), projectOf(c)) }));
 
 alertsApi.post("/alerts", async (c) => {
   const b = await c.req.json<Row>();
@@ -213,22 +218,22 @@ alertsApi.post("/alerts", async (c) => {
   const cooldown = b.cooldownMinutes === undefined ? 60 : numberIn(b.cooldownMinutes, "cooldownMinutes", 0, 10080);
   const id = crypto.randomUUID();
   await c.env.DB.prepare(
-    `INSERT INTO alert_rules (id, name, enabled, query, window_minutes, operator, threshold, channel, url_enc, display_url, secret_enc, cooldown_minutes)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO alert_rules (id, name, enabled, query, window_minutes, operator, threshold, channel, url_enc, display_url, secret_enc, cooldown_minutes, project_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).bind(
     id, b.name.trim(), b.enabled === false ? 0 : 1, JSON.stringify(query), windowMinutes, b.operator, b.threshold, b.channel,
-    await encryptSecret(c.env, url), displayUrl(url), typeof b.secret === "string" ? await encryptSecret(c.env, b.secret) : null, cooldown,
+    await encryptSecret(c.env, url), displayUrl(url), typeof b.secret === "string" ? await encryptSecret(c.env, b.secret) : null, cooldown, projectOf(c),
   ).run();
   return c.json(toAlert((await c.env.DB.prepare("SELECT * FROM alert_rules WHERE id = ?").bind(id).first<Row>())!), 201);
 });
 
 alertsApi.get("/alerts/:id", async (c) => {
-  const r = await c.env.DB.prepare("SELECT * FROM alert_rules WHERE id = ?").bind(c.req.param("id")).first<Row>();
+  const r = await ruleOf(c, projectOf(c));
   return r ? c.json(toAlert(r)) : c.json({ error: "alert not found" }, 404);
 });
 
 alertsApi.patch("/alerts/:id", async (c) => {
-  const r = await c.env.DB.prepare("SELECT * FROM alert_rules WHERE id = ?").bind(c.req.param("id")).first<Row>();
+  const r = await ruleOf(c, projectOf(c));
   if (!r) return c.json({ error: "alert not found" }, 404);
   const b = await c.req.json<Row>();
   const set: string[] = [];
@@ -271,21 +276,25 @@ alertsApi.patch("/alerts/:id", async (c) => {
 });
 
 alertsApi.delete("/alerts/:id", async (c) => {
-  await c.env.DB.prepare("DELETE FROM alert_events WHERE rule_id = ?").bind(c.req.param("id")).run();
-  await c.env.DB.prepare("DELETE FROM alert_rules WHERE id = ?").bind(c.req.param("id")).run();
+  const r = await ruleOf(c, projectOf(c));
+  if (!r) return c.body(null, 204);
+  await c.env.DB.prepare("DELETE FROM alert_events WHERE rule_id = ?").bind(r.id).run();
+  await c.env.DB.prepare("DELETE FROM alert_rules WHERE id = ?").bind(r.id).run();
   return c.body(null, 204);
 });
 
 alertsApi.post("/alerts/:id/test", async (c) => {
-  const r = await c.env.DB.prepare("SELECT * FROM alert_rules WHERE id = ?").bind(c.req.param("id")).first<Row>();
+  const r = await ruleOf(c, projectOf(c));
   if (!r) return c.json({ error: "alert not found" }, 404);
   const now = new Date();
   return c.json(await deliver(c.env, r, "test", await alertValue(c.env, r, now), now.toISOString()));
 });
 
 alertsApi.get("/alerts/:id/events", async (c) => {
+  const r = await ruleOf(c, projectOf(c));
+  if (!r) return c.json({ error: "alert not found" }, 404);
   const { results } = await c.env.DB.prepare("SELECT * FROM alert_events WHERE rule_id = ? ORDER BY created_at DESC LIMIT 100")
-    .bind(c.req.param("id")).all<Row>();
+    .bind(r.id).all<Row>();
   return c.json({
     events: results.map((e) => ({
       id: e.id, status: e.status, value: e.value, threshold: e.threshold, delivery: e.delivery,
