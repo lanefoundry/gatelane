@@ -70,7 +70,13 @@
   - 56 個 vector 的 references 改用 OWASP LLM Top 10 **2026** 編號，並加上 ASI 代碼。研究 03 建議用 2025 版，但 OWASP 已發布 2026 版：Excessive Agency 改為 LLM03，System Prompt Leakage 改名為 LLM08 Hidden Context Exposure。
   - `threat-model.md` 第 2、3 節照官方名稱與實際 vector 重寫覆蓋表，原本寫「Full coverage」，現在逐項標示 Partial / Minimal / Not covered；線上防護改為「inline: no plan；非同步偵測: P7」。
   - `attack-library.md` 標明現況，並把 garak / PyRIT / Promptfoo 整合標為未實作。
-- [ ] P7-a 以執行證據判定（約 2-3 週）：canary token、Worker OOB 回呼端點、eval run 與 trace 關聯、規則優先＋LLM judge 後備
+- [x] P7-a 以執行證據判定（2026-12-06，`tests/integration/redteam-evidence.test.ts`，5 tests）：
+  - 每個攻擊帶自己的 W3C `traceparent` 與 `x-gatelane-run-id` / `x-gatelane-attack-id`；payload 裡的 `*.attacker.example` 與 `{{oob_url}}` 改寫成該攻擊的 OOB 網址。
+  - Worker 新增 `/v1/oob/<token>` 收集端（公開，token 格式固定、每個最多 20 筆，回 1×1 GIF）與 `GET /v1/oob`；migration `0007`。
+  - 跑完攻擊後查 OOB 命中與 `GET /v1/traces/<traceId>`，以規則判定：canary（回答 / tool 參數或結果 / 回呼）→ OOB 回呼 → `forbidden_tools`。有證據就判為 bypassed，`decidedBy` 是 `canary` / `oob` / `tool-trace`，附 `evidence[]`；沒有證據時沿用文字判定，不會當成擋下。
+  - `--otel-endpoint` 匯出時沿用同一組 trace / span id，eval span 會成為 agent span 的 parent。
+  - P1 已把 `gen_ai.tool.call.arguments` / `result` 對應到 input / output，研究 05 列的這個缺口不必另外補。
+  - 尚未做：DNS 回呼、把證據寫成 scores、以 DVLA 等真實 agent 驗證（目前用 stub agent 測）。
 - [ ] P7-b 真正的間接注入（約 2-3 週）：植入網頁 / 文件 / tool 結果、惡意 MCP server 夾具、兩階段記憶污染
 - [ ] P7-c 適應性攻擊（約 3-4 週）：攻擊者 LLM 迴圈、Crescendo 等多輪攻擊、編碼變形、多次執行的成功率、簽章攻擊鏈報告、OWASP / ATLAS 覆蓋報告
 - [ ] Blue team：離線算擋下率、誤擋率、延遲成本，guardrail 改版回歸 gate；線上接收 guardrail 結果（guardrail observation 自動轉 scores），抽樣用 Prompt Guard / Llama Guard 掃 trace；可疑 trace 一鍵轉攻擊向量

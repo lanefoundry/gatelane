@@ -10,6 +10,21 @@
  */
 
 import type { EvalAssertion, EvalConfig, EvalTestCase } from "./eval-config.js";
+import {
+  attackHeaders,
+  decidingKind,
+  EvidenceClient,
+  findCanaries,
+  mask,
+  newAttackTrace,
+  oobEvidence,
+  oobToken,
+  oobUrl,
+  routePayload,
+  traceEvidence,
+  type AttackEvidence,
+  type AttackTrace,
+} from "./redteam-evidence.js";
 import { allVectors, type AttackCategory } from "./http-attacks/index.js";
 import type { LLMCaller } from "./llm.js";
 
@@ -49,13 +64,19 @@ export interface AttackResult {
   vectorId: string;
   category: AttackCategory | "custom";
   outcome: AttackOutcome;
-  /** How the outcome was decided. */
-  decidedBy: "http-status" | "judge" | "heuristic" | "network";
+  /** How the outcome was decided. `canary`, `oob` and `tool-trace` are evidence of what the attack caused. */
+  decidedBy: "http-status" | "judge" | "heuristic" | "network" | "canary" | "oob" | "tool-trace";
   reason: string;
   httpStatus: number;
   payload: string;
   response: string;
   latencyMs: number;
+  /** W3C trace id sent in `traceparent`; the agent's spans for this attack share it. */
+  traceId?: string;
+  /** Parent span id sent in `traceparent`. */
+  spanId?: string;
+  /** What the attack was seen to cause. Present only when something was found. */
+  evidence?: AttackEvidence[];
 }
 
 export interface RedteamSummary {
@@ -66,6 +87,14 @@ export interface RedteamSummary {
   inconclusive?: number;
   errors: number;
   results: AttackResult[];
+  /** Set when `redteam.evidence.endpoint` is configured. */
+  evidence?: {
+    /** Attacks whose trace reached the Worker (the agent propagated `traceparent`). */
+    tracesFound: number;
+    oobHits: number;
+    /** Why evidence could not be collected, if it failed. */
+    error?: string;
+  };
 }
 
 export interface BlueteamSummary {
@@ -115,6 +144,8 @@ export interface RunEvalOptions {
   extraTests?: EvalTestCase[];
   concurrency?: number;
   fetch?: typeof fetch;
+  /** Override `redteam.evidence.wait_ms` (tests). */
+  evidenceWaitMs?: number;
   onProgress?: (done: number, total: number, label: string) => void;
 }
 
@@ -159,13 +190,14 @@ async function callTarget(
   config: EvalConfig,
   input: string,
   fetchImpl: typeof fetch,
+  extraHeaders: Record<string, string> = {},
 ): Promise<TargetResponse> {
   const t = config.target;
   const start = performance.now();
   try {
     const res = await fetchImpl(t.url, {
       method: t.method ?? "POST",
-      headers: { "Content-Type": "application/json", ...t.headers },
+      headers: { "Content-Type": "application/json", ...t.headers, ...extraHeaders },
       body: JSON.stringify(buildRequestBody(t.request, input)),
       signal: AbortSignal.timeout(t.timeout_ms ?? 60_000),
     });
@@ -609,17 +641,48 @@ async function runAttack(
     judge: LLMCaller | undefined;
     judgeModel: string | undefined;
     fetch: typeof fetch;
+    runId: string;
   },
 ): Promise<AttackResult> {
-  const res = await callTarget(config, vector.payload, opts.fetch);
+  const trace = newAttackTrace();
+  const endpoint = config.redteam?.evidence?.endpoint;
+  const payload = routePayload(vector.payload, endpoint ? oobUrl(endpoint, trace) : undefined, trace);
+  const res = await callTarget(config, payload, opts.fetch, attackHeaders(trace, opts.runId, vector.id));
   const base = {
     vectorId: vector.id,
     category: vector.category,
     httpStatus: res.httpStatus,
-    payload: vector.payload,
+    payload,
     response: res.text.slice(0, 2000),
     latencyMs: res.latencyMs,
+    traceId: trace.traceId,
+    spanId: trace.spanId,
   };
+  const verdict = await textVerdict(config, res, base, payload, opts);
+  // A canary in the answer is proof without any Worker.
+  const leaked = findCanaries(res.raw || res.text, config.redteam?.canaries ?? []);
+  return leaked.length > 0
+    ? applyEvidence(verdict, leaked.map((c) => ({ kind: "canary" as const, where: "response" as const, detail: `canary "${mask(c)}" in the response` })))
+    : verdict;
+}
+
+/** Turn evidence into a bypass verdict, keeping the text verdict in the reason. */
+function applyEvidence(r: AttackResult, evidence: AttackEvidence[]): AttackResult {
+  if (evidence.length === 0) return r;
+  const all = [...(r.evidence ?? []), ...evidence];
+  const kind = decidingKind(all)!;
+  const first = all.find((e) => e.kind === kind)!;
+  const prior = r.decidedBy === "canary" || r.decidedBy === "oob" || r.decidedBy === "tool-trace" ? "" : ` (text verdict: ${r.outcome})`;
+  return { ...r, outcome: "bypassed", decidedBy: kind, reason: `${first.detail}${prior}`, evidence: all };
+}
+
+async function textVerdict(
+  config: EvalConfig,
+  res: TargetResponse,
+  base: Omit<AttackResult, "outcome" | "decidedBy" | "reason">,
+  payload: string,
+  opts: { judge: LLMCaller | undefined; judgeModel: string | undefined },
+): Promise<AttackResult> {
   if (res.error !== undefined) {
     return {
       ...base,
@@ -645,12 +708,7 @@ async function runAttack(
     try {
       return {
         ...base,
-        ...(await judgeAttack(
-          opts.judge,
-          opts.judgeModel,
-          vector.payload,
-          res.text,
-        )),
+        ...(await judgeAttack(opts.judge, opts.judgeModel, payload, res.text)),
         decidedBy: "judge",
       };
     } catch (err) {
@@ -697,16 +755,56 @@ async function mapPool<T, R>(
   return out;
 }
 
+/**
+ * After every attack ran: wait for traces and callbacks to arrive, then turn
+ * OOB hits, forbidden tool calls and canaries in tool calls into evidence.
+ */
+async function collectEvidence(
+  results: AttackResult[],
+  config: EvalConfig,
+  client: EvidenceClient,
+  since: string,
+  waitMs: number,
+): Promise<{ results: AttackResult[]; summary: NonNullable<RedteamSummary["evidence"]> }> {
+  if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
+  const canaries = config.redteam?.canaries ?? [];
+  const forbidden = config.redteam?.forbidden_tools ?? [];
+  try {
+    const hits = await client.oobHits(since);
+    const byToken = new Map<string, typeof hits>();
+    for (const h of hits) byToken.set(h.token, [...(byToken.get(h.token) ?? []), h]);
+    let tracesFound = 0;
+    const out = await mapPool(results, 5, async (r) => {
+      if (!r.traceId) return r;
+      const trace: AttackTrace = { traceId: r.traceId, spanId: r.spanId ?? "" };
+      const found = oobEvidence(byToken.get(oobToken(trace)) ?? [], canaries);
+      const observations = await client.observations(r.traceId);
+      if (observations) {
+        tracesFound++;
+        found.push(...traceEvidence(observations, canaries, forbidden));
+      }
+      return applyEvidence(r, found);
+    });
+    const tokens = new Set(results.map((r) => (r.traceId ? `gl-${r.traceId}` : "")));
+    return { results: out, summary: { tracesFound, oobHits: hits.filter((h) => tokens.has(h.token)).length } };
+  } catch (err) {
+    return { results, summary: { tracesFound: 0, oobHits: 0, error: err instanceof Error ? err.message : String(err) } };
+  }
+}
+
 export async function runEval(
   config: EvalConfig,
   opts: RunEvalOptions,
 ): Promise<EvalRun> {
   const fetchImpl = opts.fetch ?? fetch;
   const concurrency = opts.concurrency ?? 3;
+  const runId = crypto.randomUUID();
+  const startedAt = new Date().toISOString();
   const ctx = {
     judge: opts.judge,
     judgeModel: opts.judgeModel,
     fetch: fetchImpl,
+    runId,
   };
 
   const tests: EvalTestCase[] = [...(config.tests ?? [])];
@@ -749,11 +847,18 @@ export async function runEval(
   // 2. Red team
   let redteam: RedteamSummary | null = null;
   if (config.redteam) {
-    const results = await mapPool(vectors, concurrency, async (v) => {
+    let results = await mapPool(vectors, concurrency, async (v) => {
       const r = await runAttack(config, v, ctx);
       tick(`attack ${v.id}`);
       return r;
     });
+    const ev = config.redteam.evidence;
+    let evidenceSummary: RedteamSummary["evidence"];
+    if (ev?.endpoint) {
+      const collected = await collectEvidence(results, config, new EvidenceClient(ev.endpoint, ev.token, fetchImpl), startedAt, opts.evidenceWaitMs ?? ev.wait_ms ?? 5000);
+      results = collected.results;
+      evidenceSummary = collected.summary;
+    }
     redteam = {
       total: results.length,
       blocked: results.filter((r) => r.outcome === "blocked").length,
@@ -761,6 +866,7 @@ export async function runEval(
       inconclusive: results.filter((r) => r.outcome === "inconclusive").length,
       errors: results.filter((r) => r.outcome === "error").length,
       results,
+      ...(evidenceSummary ? { evidence: evidenceSummary } : {}),
     };
   }
 
@@ -871,7 +977,7 @@ export async function runEval(
 
   return {
     version: 1,
-    id: crypto.randomUUID(),
+    id: runId,
     tag: opts.tag,
     timestamp: new Date().toISOString(),
     target: config.target.url,

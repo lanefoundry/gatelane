@@ -129,8 +129,10 @@ function testSpan(run: EvalRun, t: EvalTestResult): OtlpSpan {
 function attackSpan(run: EvalRun, r: AttackResult): OtlpSpan {
   const name = `redteam: ${r.vectorId}`;
   return {
-    traceId: randomHex(16),
-    spanId: randomHex(8),
+    // Reuse the ids sent in `traceparent`, so this span becomes the parent of
+    // the agent's own spans for the attack.
+    traceId: r.traceId ?? randomHex(16),
+    spanId: r.spanId ?? randomHex(8),
     name,
     kind: SPAN_KIND_CLIENT,
     ...times(run.timestamp, r.latencyMs),
@@ -144,6 +146,7 @@ function attackSpan(run: EvalRun, r: AttackResult): OtlpSpan {
       'langfuse.trace.metadata.outcome': r.outcome,
       'langfuse.trace.metadata.decided_by': r.decidedBy,
       'langfuse.trace.metadata.reason': r.reason,
+      'langfuse.trace.metadata.evidence': r.evidence?.length ? JSON.stringify(r.evidence) : undefined,
     }),
     // A bypass is the failure the red team looks for; an error means no verdict.
     // An inconclusive attack has no verdict either way, so its status stays unset.

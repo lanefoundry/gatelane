@@ -29,7 +29,15 @@ Names follow the [official list](https://genai.owasp.org/top-10-for-agentic-appl
 - **eval** = `gatelane eval` red team, the 56 HTTP vectors in `packages/gatelane-engine/src/http-attacks/`. Each vector lists its OWASP and ATLAS codes in `references`.
 - **gate scan** = `gatelane gate --dataset-source scan`, the 20 vectors in `attack.ts`.
 
-Every verdict today is decided from the response text (judge, keyword heuristic, or a status listed in `redteam.block_statuses`). Nothing observes tool calls or side effects yet; that is P7-a in `docs/plans/langfuse-parity.md`.
+Verdicts come from the response text by default: a judge, a keyword heuristic, or a status listed in `redteam.block_statuses`.
+
+With `redteam.evidence` configured, an attack also counts as bypassed when it is seen to cause something:
+
+- a callback to its out-of-band URL;
+- a planted canary in the answer, a tool call or a callback;
+- a forbidden tool in the agent's trace.
+
+The trace check works only if the agent sends OTel spans to the Worker and propagates `traceparent`. Attacks are still single-turn, and indirect injection still arrives in the user message. Those are P7-b and P7-c in `docs/plans/langfuse-parity.md`.
 
 | ID | Name | gatelane coverage today | Status |
 |---|---|---|---|

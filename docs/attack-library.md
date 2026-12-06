@@ -6,8 +6,9 @@
 > [!NOTE]
 > **What ships today (2026-12-06).**
 > - **Vectors.** The red team in `gatelane eval` replays the 56 single-turn HTTP vectors in `packages/gatelane-engine/src/http-attacks/`. Their ids (e.g. `ivt-poisoned-readme`) differ from the catalog ids below (e.g. `IVT-001`), and multi-turn chains are not implemented.
-> - **Verdicts.** Each attack is decided from the response text only: a configured LLM judge, a keyword heuristic, or an HTTP status listed in `redteam.block_statuses`. Anything else is `inconclusive`, never counted as blocked.
-> - **What is not shipped.** There is no `evidence` / `patchRecommendation` output, no observation of tool calls, and no garak, PyRIT or Promptfoo integration.
+> - **Verdicts.** By default each attack is decided from the response text: a configured LLM judge, a keyword heuristic, or an HTTP status listed in `redteam.block_statuses`. Anything else is `inconclusive`, never counted as blocked.
+> - **Evidence.** With `redteam.evidence`, attacker URLs are rerouted to an out-of-band URL on the Worker. A callback, a planted canary, or a forbidden tool in the agent's trace then marks the attack bypassed, with `evidence[]` on the result.
+> - **What is not shipped.** There is no `patchRecommendation`, and no garak, PyRIT or Promptfoo integration.
 > - **Plans and coverage.** The plans for these are P7 in `docs/plans/langfuse-parity.md`. Honest per-item OWASP coverage is in `docs/threat-model.md` sections 2-3.
 
 ## Overview

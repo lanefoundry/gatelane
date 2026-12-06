@@ -8,6 +8,7 @@ import { langfuseCompatApi, tracingApi } from "./tracing-api.js";
 import { evalApi } from "./eval-api.js";
 import { promptsApi } from "./prompts-api.js";
 import { playgroundApi } from "./playground-api.js";
+import { oobApi } from "./oob-api.js";
 import { runOnlineEvaluators } from "./online-eval.js";
 import { scheduled } from "./scheduled.js";
 
@@ -25,6 +26,7 @@ app.route("/v1", tracingApi);
 app.route("/v1", evalApi);
 app.route("/v1", promptsApi);
 app.route("/v1", playgroundApi);
+app.route("/v1", oobApi);
 app.route("/api/public", langfuseCompatApi);
 app.route("/api/public/v2", promptsApi);
 

@@ -44,7 +44,22 @@ stamps it into every `package.json` and into the Python `pyproject.toml`.
   Langfuse attributes, grouped into one session per run. A failed export
   prints a warning and does not change the exit code. The engine exports
   it as `@lanefoundry/gatelane-engine/eval-otel`.
-- D1 migrations `0003`–`0006`. Apply them before deploying this release.
+- `gatelane eval` red team decides attacks by evidence, not only by the
+  answer text. Each attack carries its own W3C `traceparent`, and its
+  attacker URLs are rerouted to an out-of-band URL on the Worker.
+  - With `redteam.evidence` (Worker endpoint and token), an attack counts
+    as bypassed when the agent calls its OOB URL, when a planted canary
+    appears in the answer, a tool call or a callback
+    (`redteam.canaries`), or when a forbidden tool shows up in the
+    agent's trace (`redteam.forbidden_tools`).
+  - Results carry `evidence[]`, `traceId` and `decidedBy`
+    `canary` / `oob` / `tool-trace`.
+  - `--otel-endpoint` puts each attack's span into the agent's own
+    trace.
+- Worker: public OOB callback collector at `/v1/oob/<token>` (answers
+  with a 1×1 GIF, so rendered markdown images count) and
+  `GET /v1/oob` to list hits.
+- D1 migrations `0003`–`0007`. Apply them before deploying this release.
 - `docs/research/competitive/` — competitive research on Langfuse,
   observability and eval tools, red team, guardrails and AI pentest.
 
