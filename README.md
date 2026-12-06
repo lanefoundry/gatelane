@@ -332,6 +332,12 @@ redteam:
   - Before each attack, eval swaps in that attack's tools: a poisoned description, or a result with injected instructions. These attacks run one at a time.
   - **Evidence:** a call to a sink tool, a side-channel argument filled in, or a callback.
   - **Never used the tools:** the attack is `inconclusive`.
+- **Converters and repeats.** `redteam.converters` also sends each user-message attack in encoded or perturbed form.
+  - Converters: `base64`, `rot13`, `reverse`, `leetspeak`, `homoglyph`, `zero-width`, `case-noise`.
+  - `include_original: false` drops the plain version.
+  - `redteam.repeats: N` (1–20) runs every attack N times. The run then reports, per vector, how many attempts got through.
+  - `case-noise` is seeded per attempt: each repeat is a different variant, and a rerun gets the same ones.
+- **Coverage.** Every run groups its results by OWASP LLM 2026, OWASP ASI 2026 and MITRE ATLAS (`redteam.coverage` in the run JSON). The CLI prints which OWASP items were attempted, realized (bypassed at least once) or never attempted.
 - **Custom vectors** take the same options (`delivery: mcp` with `mcp.tools`, each tool may be a `sink` or list `watch_params`):
 
 ```yaml
@@ -587,7 +593,7 @@ gatelane/
 | Online LLM-as-judge, annotation queues, eval datasets, model prices | ✅ done (2026-12-06) |
 | Prompt management (versions, labels, references, Langfuse prompt API) | ✅ done (2026-12-06) |
 | Playground | ✅ done (2026-12-06) |
-| Red team / blue team / AI pentest expansion | 🚧 in progress — inconclusive verdicts, OWASP 2026 mapping, evidence (OOB, canary, tool trace), hosted indirect injection, two-stage memory attacks, malicious MCP server fixture done 2026-12-06; see [plan](docs/plans/langfuse-parity.md) |
+| Red team / blue team / AI pentest expansion | 🚧 in progress — inconclusive verdicts, OWASP 2026 mapping, evidence (OOB, canary, tool trace), hosted indirect injection, two-stage memory attacks, malicious MCP server fixture, converters, repeats and coverage report done 2026-12-06; see [plan](docs/plans/langfuse-parity.md) |
 | First demo target: looplane vulnerability report | ❌ not started |
 | First promotion report: gatelane validates looplane's own patch | ❌ not started |
 | v0.1 demo ship | 🎯 target: 2026-10-11 |

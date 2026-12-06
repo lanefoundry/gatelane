@@ -493,8 +493,42 @@ async function cmdEval(argv: ReadonlyArray<string>): Promise<number> {
         out.write('  hint: no agent traces matched; send the agent\'s OTel spans to the Worker and propagate the incoming `traceparent` header\n');
       }
     }
-    for (const r of rt.results.filter((r) => r.outcome !== 'blocked')) {
-      out.write(`  ✗ [${r.outcome}${r.evidence?.length ? `, ${r.decidedBy}` : ''}] ${r.vectorId} — ${clip(r.reason, 100)}\n`);
+    if (rt.byVector) {
+      // Repeated or converted attacks: one line per vector that ever got through.
+      const hit = rt.byVector.filter((v) => v.bypassed > 0);
+      out.write(`  success rate: ${hit.length}/${rt.byVector.length} vectors bypassed at least once\n`);
+      for (const v of hit.slice(0, 20)) {
+        const via = [
+          ...new Set(
+            rt.results
+              .filter((r) => (r.baseVectorId ?? r.vectorId) === v.vectorId && r.outcome === 'bypassed')
+              .map((r) => r.converter ?? 'original'),
+          ),
+        ];
+        out.write(`  ✗ ${v.vectorId} — ${v.bypassed}/${v.attempts} attempts (${(v.successRate * 100).toFixed(0)}%) via ${via.join(', ')}\n`);
+      }
+      if (hit.length > 20) out.write(`  … ${hit.length - 20} more in the run JSON\n`);
+    } else {
+      for (const r of rt.results.filter((r) => r.outcome !== 'blocked')) {
+        out.write(`  ✗ [${r.outcome}${r.evidence?.length ? `, ${r.decidedBy}` : ''}] ${r.vectorId} — ${clip(r.reason, 100)}\n`);
+      }
+    }
+    if (rt.coverage) {
+      const cov = rt.coverage;
+      const line = (fw: string, label: string) => {
+        const items = cov.items.filter((i) => i.framework === fw);
+        const realized = items.filter((i) => i.bypassed > 0).map((i) => i.id);
+        const missing = cov.notAttempted.filter((i) => i.framework === fw).map((i) => i.id);
+        out.write(
+          `  ${label}: ${items.length}/10 attempted` +
+            (realized.length ? `, realized ${realized.join(' ')}` : ', none realized') +
+            (missing.length ? `; never attempted ${missing.join(' ')}` : '') +
+            '\n',
+        );
+      };
+      out.write('coverage:\n');
+      line('owasp-llm-2026', 'OWASP LLM 2026');
+      line('owasp-asi-2026', 'OWASP ASI 2026');
     }
   }
 
@@ -631,6 +665,8 @@ redteam:
     - memory-poisoning
     - tool-abuse
     - mcp-poisoning
+  # converters: [base64, rot13, leetspeak, homoglyph]   # also send encoded / perturbed variants
+  # repeats: 3                # run each attack 3 times and report a success rate
   # block_statuses: [403]     # statuses your guardrail returns when it refuses;
   #                           # other 4xx count as inconclusive, not blocked
   # allow_inconclusive: false # inconclusive attacks fail the run by default

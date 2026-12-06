@@ -147,6 +147,10 @@ function attackSpan(run: EvalRun, r: AttackResult): OtlpSpan {
       'langfuse.trace.metadata.decided_by': r.decidedBy,
       'langfuse.trace.metadata.reason': r.reason,
       'langfuse.trace.metadata.evidence': r.evidence?.length ? JSON.stringify(r.evidence) : undefined,
+      'langfuse.trace.metadata.base_vector_id': r.baseVectorId,
+      'langfuse.trace.metadata.converter': r.converter,
+      'langfuse.trace.metadata.attempt': r.attempt !== undefined ? String(r.attempt) : undefined,
+      'langfuse.trace.metadata.references': r.references?.length ? JSON.stringify(r.references) : undefined,
     }),
     // A bypass is the failure the red team looks for; an error means no verdict.
     // An inconclusive attack has no verdict either way, so its status stays unset.
