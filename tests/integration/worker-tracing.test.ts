@@ -1,0 +1,247 @@
+import { describe, it, expect, beforeEach } from "vitest";
+import { join } from "node:path";
+import worker from "../../apps/worker/src/worker.js";
+import { mapOtlpTraces, normalizeId } from "../../apps/worker/src/otlp.js";
+import { buildTree } from "../../apps/worker/src/tracing-store.js";
+import { createD1 } from "../helpers/d1-sqlite.js";
+
+const TOKEN = "test-token";
+const MIGRATIONS = join(__dirname, "../../apps/worker/migrations");
+
+let env: Record<string, unknown>;
+
+beforeEach(() => {
+  env = {
+    DB: createD1(MIGRATIONS),
+    CAPTURES: { put: async () => undefined },
+    GATELANE_KV: {},
+    GATELANE_CAPTURE_TOKEN: TOKEN,
+  };
+});
+
+async function call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
+  const req = new Request(`http://local${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${TOKEN}`,
+      ...(body !== undefined ? { "content-type": "application/json" } : {}),
+      ...headers,
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const res = await worker.fetch(req, env as never, {} as never);
+  return { status: res.status, json: (await res.json()) as Json };
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- loose JSON for assertions
+type Json = any;
+type Item = Record<string, Json>;
+
+const ns = (iso: string) => String(BigInt(Date.parse(iso)) * 1_000_000n);
+
+describe("auth", () => {
+  it("rejects missing or wrong tokens", async () => {
+    expect((await call("GET", "/v1/traces", undefined, { Authorization: "" })).status).toBe(401);
+    expect((await call("GET", "/v1/traces", undefined, { Authorization: "Bearer nope" })).status).toBe(401);
+  });
+
+  it("accepts Basic auth with the token as password (Langfuse-style)", async () => {
+    const basic = `Basic ${btoa(`pk-lf-anything:${TOKEN}`)}`;
+    expect((await call("GET", "/v1/traces", undefined, { Authorization: basic })).status).toBe(200);
+  });
+});
+
+describe("POST /v1/ingestion", () => {
+  it("creates a trace with nested observations, merges updates, and returns 207", async () => {
+    const res = await call("POST", "/v1/ingestion", {
+      batch: [
+        { id: "e3", type: "generation-create", timestamp: "2026-12-01T00:00:01.000Z", body: {
+          id: "gen-1", traceId: "t-1", parentObservationId: "span-1", name: "chat", model: "gpt-5",
+          startTime: "2026-12-01T00:00:01.000Z", input: [{ role: "user", content: "hi" }],
+          usage: { input: 10, output: 5 }, costDetails: { total: 0.002 },
+        } },
+        { id: "e1", type: "trace-create", timestamp: "2026-12-01T00:00:00.000Z", body: {
+          id: "t-1", name: "agent-run", userId: "u-1", sessionId: "s-1", tags: ["prod"],
+        } },
+        { id: "e2", type: "span-create", body: {
+          id: "span-1", traceId: "t-1", name: "plan", startTime: "2026-12-01T00:00:00.500Z",
+        } },
+        { id: "e4", type: "generation-update", body: {
+          id: "gen-1", traceId: "t-1", endTime: "2026-12-01T00:00:03.000Z", output: "hello",
+        } },
+        { id: "e5", type: "score-create", body: { traceId: "t-1", name: "helpfulness", value: 0.9 } },
+        { id: "bad", type: "nope", body: {} },
+      ],
+    });
+    expect(res.status).toBe(207);
+    expect(res.json.successes).toHaveLength(5);
+    expect(res.json.errors).toEqual([{ id: "bad", status: 400, message: 'unknown event type "nope"' }]);
+
+    const t = (await call("GET", "/v1/traces/t-1")).json;
+    expect(t).toMatchObject({ name: "agent-run", userId: "u-1", sessionId: "s-1", tags: ["prod"] });
+    expect(t.tree).toHaveLength(1);
+    expect(t.tree[0].id).toBe("span-1");
+    const gen = t.tree[0].children[0];
+    expect(gen).toMatchObject({
+      id: "gen-1", type: "generation", model: "gpt-5", output: "hello", latencyMs: 2000,
+      usage: { input: 10, output: 5, total: 15 }, costUsd: 0.002,
+      input: [{ role: "user", content: "hi" }],
+    });
+    expect(t.scores[0]).toMatchObject({ name: "helpfulness", value: 0.9, dataType: "NUMERIC" });
+
+    const list = (await call("GET", "/v1/traces?userId=u-1&tags=prod")).json.traces;
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ observationCount: 2, costUsd: 0.002, usage: { input: 10, output: 5 } });
+    expect((await call("GET", "/v1/traces?tags=other")).json.traces).toHaveLength(0);
+  });
+
+  it("is idempotent for repeated events", async () => {
+    const batch = [{ type: "trace-create", body: { id: "t-2", name: "x", tags: ["a"] } }];
+    await call("POST", "/v1/ingestion", { batch });
+    await call("POST", "/v1/ingestion", { batch });
+    const list = (await call("GET", "/v1/traces")).json.traces;
+    expect(list).toHaveLength(1);
+    expect(list[0].tags).toEqual(["a"]);
+  });
+
+  it("rejects a non-array batch", async () => {
+    expect((await call("POST", "/v1/ingestion", { batch: {} })).status).toBe(400);
+  });
+});
+
+describe("sessions and scores", () => {
+  it("groups traces into sessions and validates score types", async () => {
+    await call("POST", "/v1/ingestion", {
+      batch: [
+        { type: "trace-create", body: { id: "a", sessionId: "s", userId: "u", timestamp: "2026-12-01T00:00:00Z" } },
+        { type: "trace-create", body: { id: "b", sessionId: "s", userId: "u", timestamp: "2026-12-01T00:01:00Z" } },
+        { type: "trace-create", body: { id: "c", timestamp: "2026-12-01T00:02:00Z" } },
+      ],
+    });
+    const sessions = (await call("GET", "/v1/sessions")).json.sessions;
+    expect(sessions).toEqual([
+      { id: "s", traceCount: 2, firstAt: "2026-12-01T00:00:00Z", lastAt: "2026-12-01T00:01:00Z", userIds: ["u"] },
+    ]);
+    expect((await call("GET", "/v1/sessions/s")).json.traces.map((t: Item) => t.id)).toEqual(["a", "b"]);
+    expect((await call("GET", "/v1/sessions/missing")).status).toBe(404);
+
+    expect((await call("POST", "/v1/scores", { traceId: "a", name: "thumbs", value: true })).status).toBe(201);
+    expect((await call("POST", "/v1/scores", { traceId: "a", name: "label", value: "good" })).status).toBe(201);
+    expect((await call("POST", "/v1/scores", { sessionId: "s", name: "csat", value: 4 })).status).toBe(201);
+    expect((await call("POST", "/v1/scores", { name: "orphan", value: 1 })).status).toBe(400);
+    expect((await call("POST", "/v1/scores", { traceId: "a", name: "n", value: "x", dataType: "NUMERIC" })).status).toBe(400);
+
+    const scores = (await call("GET", "/v1/scores?traceId=a")).json.scores;
+    const byName = Object.fromEntries(scores.map((s: Item) => [s.name, s]));
+    expect(byName.thumbs).toMatchObject({ value: 1, dataType: "BOOLEAN" });
+    expect(byName.label).toMatchObject({ value: "good", dataType: "CATEGORICAL" });
+    expect((await call("GET", "/v1/sessions/s")).json.scores[0]).toMatchObject({ name: "csat", value: 4 });
+  });
+});
+
+describe("OTLP", () => {
+  const traceId = "0af7651916cd43dd8448eb211c80319c";
+  const otlpBody = {
+    resourceSpans: [{
+      resource: { attributes: [
+        { key: "service.name", value: { stringValue: "my-agent" } },
+        { key: "deployment.environment", value: { stringValue: "staging" } },
+      ] },
+      scopeSpans: [{
+        scope: { name: "openai-instrumentation" },
+        spans: [
+          {
+            traceId, spanId: "b7ad6b7169203331", name: "agent.run",
+            startTimeUnixNano: ns("2026-12-02T10:00:00.000Z"), endTimeUnixNano: ns("2026-12-02T10:00:05.000Z"),
+            attributes: [
+              { key: "langfuse.session.id", value: { stringValue: "sess-9" } },
+              { key: "user.id", value: { stringValue: "alice" } },
+              { key: "langfuse.trace.tags", value: { arrayValue: { values: [{ stringValue: "beta" }] } } },
+              { key: "input.value", value: { stringValue: "{\"q\":\"weather?\"}" } },
+              { key: "custom.flag", value: { boolValue: true } },
+            ],
+          },
+          {
+            traceId, spanId: "00f067aa0ba902b7", parentSpanId: "b7ad6b7169203331", name: "chat gpt-5",
+            startTimeUnixNano: ns("2026-12-02T10:00:01.000Z"), endTimeUnixNano: ns("2026-12-02T10:00:02.500Z"),
+            attributes: [
+              { key: "gen_ai.request.model", value: { stringValue: "gpt-5" } },
+              { key: "gen_ai.request.temperature", value: { doubleValue: 0.2 } },
+              { key: "gen_ai.usage.input_tokens", value: { intValue: "120" } },
+              { key: "gen_ai.usage.output_tokens", value: { intValue: 30 } },
+            ],
+            events: [
+              { name: "gen_ai.prompt", attributes: [{ key: "gen_ai.content", value: { stringValue: "weather?" } }] },
+              { name: "gen_ai.completion", attributes: [{ key: "gen_ai.content", value: { stringValue: "sunny" } }] },
+            ],
+          },
+          {
+            traceId, spanId: "1111111111111111", parentSpanId: "b7ad6b7169203331", name: "get_weather",
+            startTimeUnixNano: ns("2026-12-02T10:00:03.000Z"), endTimeUnixNano: ns("2026-12-02T10:00:04.000Z"),
+            attributes: [{ key: "openinference.span.kind", value: { stringValue: "TOOL" } }],
+            status: { code: 2, message: "timeout" },
+          },
+        ],
+      }],
+    }],
+  };
+
+  it("maps GenAI / Langfuse / OpenInference attributes", () => {
+    const { traces, observations } = mapOtlpTraces(otlpBody);
+    expect(traces).toHaveLength(1);
+    expect(traces[0]).toMatchObject({
+      id: traceId, name: "agent.run", sessionId: "sess-9", userId: "alice", tags: ["beta"],
+      environment: "staging", input: { q: "weather?" }, timestamp: "2026-12-02T10:00:00.000Z",
+    });
+    const [root, gen, tool] = observations;
+    expect(root).toMatchObject({ type: "span", parentObservationId: null });
+    expect(root!.metadata).toMatchObject({ "custom.flag": true, "service.name": "my-agent" });
+    expect(gen).toMatchObject({
+      type: "generation", model: "gpt-5", tokensIn: 120, tokensOut: 30,
+      modelParameters: { temperature: 0.2 }, input: "weather?", output: "sunny",
+    });
+    expect(tool).toMatchObject({ type: "tool", level: "ERROR", statusMessage: "timeout" });
+  });
+
+  it("ingests over HTTP and serves the tree, sessions and metrics", async () => {
+    const res = await call("POST", "/v1/otel/v1/traces", otlpBody);
+    expect(res.status).toBe(200);
+    expect(res.json).toEqual({ partialSuccess: {} });
+
+    const t = (await call("GET", `/v1/traces/${traceId}`)).json;
+    expect(t.tree).toHaveLength(1);
+    expect(t.tree[0].children.map((c: Item) => c.name)).toEqual(["chat gpt-5", "get_weather"]);
+
+    const list = (await call("GET", "/v1/traces?sessionId=sess-9")).json.traces;
+    expect(list[0]).toMatchObject({ errorCount: 1, latencyMs: 5000, observationCount: 3 });
+
+    const rows = (await call("GET", "/v1/metrics/daily?since=2026-12-01T00:00:00Z")).json.rows;
+    expect(rows).toEqual([
+      expect.objectContaining({
+        date: "2026-12-02", model: "gpt-5", count: 1, tokensIn: 120, tokensOut: 30,
+        latencyMs: { avg: 1500, p50: 1500, p95: 1500 },
+      }),
+    ]);
+  });
+
+  it("returns 415 for protobuf", async () => {
+    const res = await call("POST", "/v1/otel/v1/traces", undefined, { "content-type": "application/x-protobuf" });
+    expect(res.status).toBe(415);
+  });
+});
+
+describe("helpers", () => {
+  it("normalizes base64 ids to hex", () => {
+    expect(normalizeId("CvdlGRbNQ92ESOshHIAxnA==")).toBe("0af7651916cd43dd8448eb211c80319c");
+    expect(normalizeId("B7AD6B7169203331")).toBe("b7ad6b7169203331");
+  });
+
+  it("treats observations with a missing parent as roots", () => {
+    const tree = buildTree([
+      { id: "a", parentObservationId: "missing" },
+      { id: "b", parentObservationId: "a" },
+    ]);
+    expect(tree.map((n) => n.id)).toEqual(["a"]);
+    expect(tree[0]!.children.map((n) => n.id)).toEqual(["b"]);
+  });
+});

@@ -4,6 +4,7 @@ import type { Env } from "./types.js";
 import { captureEndpoint } from "./capture-endpoint.js";
 import { replayApi } from "./replay-api.js";
 import { canaryApi } from "./canary-api.js";
+import { tracingApi } from "./tracing-api.js";
 import { scheduled } from "./scheduled.js";
 
 const app = new Hono<{ Bindings: Env }>();
@@ -16,6 +17,7 @@ app.get("/health", (c) => c.json({ status: "ok" }));
 app.route("/v1", captureEndpoint);
 app.route("/v1", replayApi);
 app.route("/v1", canaryApi);
+app.route("/v1", tracingApi);
 
 export default {
   fetch: app.fetch,

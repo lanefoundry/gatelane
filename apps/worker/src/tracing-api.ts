@@ -1,0 +1,353 @@
+/**
+ * Tracing HTTP API (Langfuse parity, P1).
+ *
+ *   POST /v1/ingestion          batch events (trace / observation / score)
+ *   POST /v1/otel/v1/traces     OTLP/HTTP JSON
+ *   GET  /v1/traces             list with filters
+ *   GET  /v1/traces/:id         trace + observation tree + scores
+ *   GET  /v1/sessions           sessions (traces grouped by session_id)
+ *   GET  /v1/sessions/:id
+ *   POST /v1/scores             create a score
+ *   GET  /v1/scores
+ *   GET  /v1/metrics/daily      usage per day × model
+ *
+ * Every route requires the capture token, as `Authorization: Bearer <token>`
+ * or `Authorization: Basic base64(<any>:<token>)` (the form Langfuse OTel
+ * setups send).
+ */
+import { Hono, type MiddlewareHandler } from "hono";
+import type { Env } from "./types.js";
+import {
+  OBSERVATION_TYPES,
+  ValidationError,
+  dailyMetrics,
+  getSession,
+  getTrace,
+  insertScore,
+  listScores,
+  listSessions,
+  listTraces,
+  upsertObservation,
+  upsertTrace,
+  type Level,
+  type ObservationInput,
+  type ObservationType,
+  type ScoreInput,
+  type TraceInput,
+} from "./tracing-store.js";
+import { mapOtlpTraces, type OtlpTraceRequest } from "./otlp.js";
+
+export const tracingApi = new Hono<{ Bindings: Env }>();
+
+// --- auth --------------------------------------------------------------------
+
+function safeEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+export function tokenFromAuthHeader(header: string | undefined): string | undefined {
+  if (!header) return undefined;
+  const [scheme, value] = header.split(" ", 2);
+  if (!value) return undefined;
+  if (scheme?.toLowerCase() === "bearer") return value.trim();
+  if (scheme?.toLowerCase() === "basic") {
+    try {
+      const decoded = atob(value.trim());
+      const idx = decoded.indexOf(":");
+      return idx === -1 ? undefined : decoded.slice(idx + 1);
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+export const requireToken: MiddlewareHandler<{ Bindings: Env }> = async (c, next) => {
+  const expected = c.env.GATELANE_CAPTURE_TOKEN;
+  const got = tokenFromAuthHeader(c.req.header("Authorization"));
+  if (!expected || !got || !safeEqual(got, expected)) {
+    return c.json({ error: "unauthorized" }, 401);
+  }
+  await next();
+};
+
+for (const path of ["/ingestion", "/otel/*", "/traces", "/traces/*", "/sessions", "/sessions/*", "/scores", "/metrics/*"]) {
+  tracingApi.use(path, requireToken);
+}
+
+// --- ingestion ---------------------------------------------------------------
+
+type IngestionEvent = { id?: string; type?: string; timestamp?: string; body?: Record<string, unknown> };
+
+const s = (v: unknown): string | null | undefined =>
+  v === undefined ? undefined : v === null ? null : String(v);
+const n = (v: unknown): number | null | undefined => {
+  if (v === undefined) return undefined;
+  if (v === null) return null;
+  const x = Number(v);
+  return Number.isFinite(x) ? x : undefined;
+};
+const obj = (v: unknown): Record<string, unknown> | null | undefined =>
+  v === undefined ? undefined : v === null ? null : typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+
+function toTraceInput(b: Record<string, unknown>, ts?: string): TraceInput {
+  if (!b.id) throw new ValidationError("trace body.id is required");
+  return {
+    id: String(b.id),
+    name: s(b.name),
+    userId: s(b.userId),
+    sessionId: s(b.sessionId),
+    tags: Array.isArray(b.tags) ? b.tags.map(String) : undefined,
+    metadata: obj(b.metadata),
+    input: b.input,
+    output: b.output,
+    release: s(b.release),
+    version: s(b.version),
+    environment: s(b.environment),
+    timestamp: s(b.timestamp) ?? ts,
+  };
+}
+
+function toObservationInput(b: Record<string, unknown>, type: ObservationType | undefined): ObservationInput {
+  if (!b.id) throw new ValidationError("observation body.id is required");
+  if (!b.traceId) throw new ValidationError("observation body.traceId is required");
+  const usage = (obj(b.usageDetails) ?? obj(b.usage)) ?? undefined;
+  const cost = obj(b.costDetails) ?? undefined;
+  const bodyType = s(b.type)?.toLowerCase();
+  const resolvedType =
+    type ?? (bodyType && (OBSERVATION_TYPES as string[]).includes(bodyType) ? (bodyType as ObservationType) : undefined);
+  return {
+    id: String(b.id),
+    traceId: String(b.traceId),
+    parentObservationId: s(b.parentObservationId),
+    type: resolvedType,
+    name: s(b.name),
+    startTime: s(b.startTime),
+    endTime: s(b.endTime),
+    completionStartTime: s(b.completionStartTime),
+    model: s(b.model),
+    modelParameters: obj(b.modelParameters),
+    input: b.input,
+    output: b.output,
+    metadata: obj(b.metadata),
+    level: s(b.level)?.toUpperCase() as Level | undefined,
+    statusMessage: s(b.statusMessage),
+    tokensIn: n(usage?.input ?? usage?.promptTokens ?? usage?.prompt_tokens),
+    tokensOut: n(usage?.output ?? usage?.completionTokens ?? usage?.completion_tokens),
+    costUsd: n(b.totalCost ?? cost?.total ?? usage?.totalCost),
+    promptName: s(b.promptName),
+    promptVersion: n(b.promptVersion),
+    environment: s(b.environment),
+  };
+}
+
+function toScoreInput(b: Record<string, unknown>): ScoreInput {
+  if (!b.name) throw new ValidationError("score body.name is required");
+  const v = b.value;
+  return {
+    id: s(b.id),
+    traceId: s(b.traceId),
+    observationId: s(b.observationId),
+    sessionId: s(b.sessionId),
+    name: String(b.name),
+    value: typeof v === "number" || typeof v === "string" || typeof v === "boolean" ? v : null,
+    dataType: s(b.dataType)?.toUpperCase() as ScoreInput["dataType"],
+    source: s(b.source)?.toUpperCase() as ScoreInput["source"],
+    comment: s(b.comment),
+    author: s(b.author),
+    metadata: obj(b.metadata),
+    timestamp: s(b.timestamp),
+  };
+}
+
+const EVENT_OBSERVATION_TYPE: Record<string, ObservationType | undefined> = {
+  "span-create": "span",
+  "span-update": "span",
+  "generation-create": "generation",
+  "generation-update": "generation",
+  "event-create": "event",
+  "observation-create": undefined,
+  "observation-update": undefined,
+};
+
+export async function applyIngestionEvent(env: Env, ev: IngestionEvent): Promise<void> {
+  const body = ev.body;
+  if (!body || typeof body !== "object") throw new ValidationError("event body is required");
+  const type = ev.type ?? "";
+  if (type === "trace-create") return upsertTrace(env, toTraceInput(body, ev.timestamp));
+  if (type === "score-create") {
+    await insertScore(env, toScoreInput(body));
+    return;
+  }
+  if (type in EVENT_OBSERVATION_TYPE) {
+    const o = toObservationInput(body, EVENT_OBSERVATION_TYPE[type]);
+    // An update event must not reset an existing type to the event's default.
+    if (type.endsWith("-update") && type !== "observation-update") {
+      const bodyType = s(body.type);
+      if (!bodyType) o.type = undefined;
+    }
+    if (type === "event-create" && !o.endTime) o.endTime = o.startTime ?? ev.timestamp;
+    if (!o.startTime && type.endsWith("-create")) o.startTime = ev.timestamp;
+    return upsertObservation(env, o);
+  }
+  throw new ValidationError(`unknown event type "${type}"`);
+}
+
+tracingApi.post("/ingestion", async (c) => {
+  let payload: { batch?: IngestionEvent[] };
+  try {
+    payload = await c.req.json();
+  } catch {
+    return c.json({ error: "invalid JSON" }, 400);
+  }
+  if (!Array.isArray(payload.batch)) return c.json({ error: "body.batch must be an array" }, 400);
+  if (payload.batch.length > 1000) return c.json({ error: "batch too large (max 1000)" }, 413);
+
+  // Traces first so observations attach to a named trace; scores last.
+  const order = (t?: string) => (t === "trace-create" ? 0 : t === "score-create" ? 2 : 1);
+  const events = payload.batch.map((ev, i) => ({ ev, i })).sort((a, b) => order(a.ev.type) - order(b.ev.type));
+
+  const successes: Array<{ id: string; status: number }> = [];
+  const errors: Array<{ id: string; status: number; message: string }> = [];
+  for (const { ev, i } of events) {
+    const id = ev.id ?? String(i);
+    try {
+      await applyIngestionEvent(c.env, ev);
+      successes.push({ id, status: 201 });
+    } catch (err) {
+      const status = err instanceof ValidationError ? 400 : 500;
+      errors.push({ id, status, message: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  return c.json({ successes, errors }, 207);
+});
+
+// --- OTLP --------------------------------------------------------------------
+
+async function readBody(req: Request): Promise<string> {
+  const enc = req.headers.get("content-encoding")?.toLowerCase();
+  if (enc === "gzip" || enc === "deflate") {
+    const stream = req.body?.pipeThrough(new DecompressionStream(enc));
+    return stream ? new Response(stream).text() : "";
+  }
+  return req.text();
+}
+
+tracingApi.post("/otel/v1/traces", async (c) => {
+  const ct = c.req.header("content-type")?.toLowerCase() ?? "";
+  if (ct.includes("protobuf")) {
+    return c.json(
+      { error: "OTLP protobuf is not supported yet; configure the exporter for http/json (OTEL_EXPORTER_OTLP_PROTOCOL=http/json)" },
+      415,
+    );
+  }
+  let body: OtlpTraceRequest;
+  try {
+    body = JSON.parse(await readBody(c.req.raw)) as OtlpTraceRequest;
+  } catch {
+    return c.json({ error: "invalid JSON" }, 400);
+  }
+  const { traces, observations } = mapOtlpTraces(body);
+  let rejected = 0;
+  const messages: string[] = [];
+  for (const t of traces) {
+    try {
+      await upsertTrace(c.env, t);
+    } catch (err) {
+      messages.push(String(err));
+    }
+  }
+  for (const o of observations) {
+    try {
+      await upsertObservation(c.env, o);
+    } catch (err) {
+      rejected++;
+      messages.push(String(err));
+    }
+  }
+  return c.json(
+    rejected > 0
+      ? { partialSuccess: { rejectedSpans: rejected, errorMessage: messages.slice(0, 5).join("; ") } }
+      : { partialSuccess: {} },
+    200,
+  );
+});
+
+// --- reads -------------------------------------------------------------------
+
+const intQuery = (v: string | undefined) => (v === undefined ? undefined : Number.parseInt(v, 10) || undefined);
+
+tracingApi.get("/traces", async (c) => {
+  const q = c.req.query();
+  const tags = c.req.queries("tags") ?? (q.tag ? [q.tag] : undefined);
+  const traces = await listTraces(c.env, {
+    userId: q.userId,
+    sessionId: q.sessionId,
+    name: q.name,
+    environment: q.environment,
+    tags,
+    since: q.since,
+    until: q.until,
+    limit: intQuery(q.limit),
+    offset: intQuery(q.offset),
+  });
+  return c.json({ traces });
+});
+
+tracingApi.get("/traces/:id", async (c) => {
+  const trace = await getTrace(c.env, c.req.param("id"));
+  return trace ? c.json(trace) : c.json({ error: "not found" }, 404);
+});
+
+tracingApi.get("/sessions", async (c) => {
+  const q = c.req.query();
+  const sessions = await listSessions(c.env, {
+    userId: q.userId,
+    since: q.since,
+    limit: intQuery(q.limit),
+    offset: intQuery(q.offset),
+  });
+  return c.json({ sessions });
+});
+
+tracingApi.get("/sessions/:id", async (c) => {
+  const session = await getSession(c.env, c.req.param("id"));
+  return session ? c.json(session) : c.json({ error: "not found" }, 404);
+});
+
+tracingApi.post("/scores", async (c) => {
+  let body: Record<string, unknown>;
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: "invalid JSON" }, 400);
+  }
+  try {
+    const id = await insertScore(c.env, toScoreInput(body));
+    return c.json({ id }, 201);
+  } catch (err) {
+    if (err instanceof ValidationError) return c.json({ error: err.message }, 400);
+    throw err;
+  }
+});
+
+tracingApi.get("/scores", async (c) => {
+  const q = c.req.query();
+  const scores = await listScores(c.env, {
+    traceId: q.traceId,
+    name: q.name,
+    source: q.source,
+    since: q.since,
+    limit: intQuery(q.limit),
+  });
+  return c.json({ scores });
+});
+
+tracingApi.get("/metrics/daily", async (c) => {
+  const q = c.req.query();
+  const rows = await dailyMetrics(c.env, { since: q.since, until: q.until });
+  return c.json({ rows });
+});
