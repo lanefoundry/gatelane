@@ -75,7 +75,7 @@ Worker 同時也是一個 LLM 可觀測性與評估後端，使用 Langfuse 的�
 | 人工標註 | 針對追蹤、observation 和 session 的標註佇列。 |
 | 評估資料集 | 從追蹤建立可編輯的資料集；凍結後成為以內容雜湊標識的資料集，給 `gatelane gate` 使用。 |
 | Prompt 管理 | 不可變的版本、部署 label（`production`、`latest`，或自訂）、受保護的 label、prompt 引用（`@@@langfusePrompt:…@@@`），以及每個版本的用量、延遲、成本與分數。prompt 變更時觸發 webhook 或 GitHub `repository_dispatch`。Langfuse prompt API 在 `/api/public/v2/prompts` 與 `/api/public/v3/prompts`。 |
-| Playground | 載入某個 prompt 版本或某次追蹤的 generation，編輯後最多並排執行四個 variant，可另存為新的 prompt 版本。 |
+| Playground | 載入某個 prompt 版本或某次追蹤的 generation，編輯後最多並排執行四個 variant，可另存為新的 prompt 版本。支援 LLM connections（OpenAI 相容、Anthropic、Gemini，API key 加密存放）、tool calling、structured output、streaming，執行可記錄成 trace。 |
 
 把 Langfuse SDK 指向 Worker：base URL 填 Worker 位址，secret key 填你的 `GATELANE_CAPTURE_TOKEN`（public key 填什麼都可以）。
 
@@ -131,7 +131,7 @@ with trace("support-chat", user_id=user_id, session_id=session_id) as root:
 
 巢狀結構跟著 async 呼叫堆疊建立。發生錯誤時，該 observation 會標成 `ERROR`。串流會在結束時記錄。guardrail 的輸出會變成 `guardrail.blocked` 分數。
 
-Playground 和線上 evaluator 會呼叫由 `GATELANE_JUDGE_PROVIDER`、`GATELANE_JUDGE_API_KEY`、`GATELANE_JUDGE_MODEL` 和 `GATELANE_JUDGE_BASE_URL` 設定的 LLM。
+Playground 和線上 evaluator 會呼叫由 `GATELANE_JUDGE_PROVIDER`、`GATELANE_JUDGE_API_KEY`、`GATELANE_JUDGE_MODEL` 和 `GATELANE_JUDGE_BASE_URL` 設定的 LLM。Playground 也可以用 LLM connections：`PUT /v1/llm-connections`（body 與 Langfuse 的 `/api/public/llm-connections` 相同：`provider`、`adapter` 為 `openai` | `anthropic` | `google-ai-studio`、`secretKey`，可選 `baseURL`、`customModels`、`extraHeaders`）。API key 以 AES-256-GCM 加密存放，需要 `GATELANE_ENCRYPTION_KEY`。執行時可帶 `tools`、`toolChoice`、`responseFormat`（JSON schema），用 assistant `toolCalls` 與 `tool` 訊息接續 tool 迴圈，`stream: true` 以 server-sent events 串流，`trace: true` 記錄成 trace（environment `playground`）並連到 prompt 版本。
 
 **線上藍隊**
 
@@ -535,7 +535,8 @@ Prompt 與 playground（prompt 路由也在 `/api/public/v2` 下提供）：
 | GET | `/api/public/v3/prompts` | Langfuse v3 列表：每個 prompt 的最新版與 production 版，支援 `filter`、cursor 分頁 |
 | GET / POST / DELETE | `/v1/prompt-protected-labels[/:label]` | 受保護的 label（變更需要 admin token） |
 | GET / POST / PATCH / DELETE | `/v1/prompt-automations[/:id]` | Webhook / GitHub dispatch 自動化；`POST …/test`、`POST …/rotate-secret`、`GET …/executions` |
-| GET / POST | `/v1/playground/config`, `/v1/playground/run` | Playground 的 LLM 設定 / 執行 messages |
+| GET / POST | `/v1/playground/config`, `/v1/playground/run` | Playground 的 connections 與模型 / 執行 messages（tools、JSON schema、`stream`、`trace`） |
+| GET / PUT / DELETE | `/v1/llm-connections[/:id]`（也在 `/api/public/llm-connections`） | LLM connections，API key 加密；`GET …/:id/models` |
 | ANY | `/v1/oob/:token[/...]` | 公開的 OOB 回呼收集端，紅隊證據用（token 格式 `gl-<32 hex>`，每個最多記 20 筆） |
 | GET | `/v1/oob` | 列出 OOB 命中紀錄（`token`、`since`）；`kind` 為 `callback` 或 `fixture` |
 | PUT | `/v1/fixtures/:token` | 存放間接注入用的網頁或文件 |

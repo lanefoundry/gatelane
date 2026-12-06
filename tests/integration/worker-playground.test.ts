@@ -56,7 +56,8 @@ describe("compileMessages", () => {
 
   it("rejects bad roles, contents and placeholder fills", () => {
     expect(() => compileMessages([])).toThrow(/non-empty/);
-    expect(() => compileMessages([{ role: "tool", content: "x" }])).toThrow(/role/);
+    expect(() => compileMessages([{ role: "function", content: "x" }])).toThrow(/role/);
+    expect(() => compileMessages([{ role: "tool", content: "x" }])).toThrow(/toolCallId/);
     expect(() => compileMessages([{ role: "user", content: 1 }])).toThrow(/content/);
     expect(() => compileMessages([{ type: "placeholder", name: "h" }], {}, { h: "nope" })).toThrow(/array/);
   });
@@ -64,7 +65,7 @@ describe("compileMessages", () => {
 
 describe("POST /v1/playground/run", () => {
   it("runs against the mock provider and validates parameters", async () => {
-    expect((await call("GET", "/v1/playground/config")).json).toEqual({ provider: "mock", defaultModel: "mock-model", configured: true });
+    expect((await call("GET", "/v1/playground/config")).json).toEqual({ provider: "mock", defaultModel: "mock-model", configured: true, connections: [] });
     const res = await call("POST", "/v1/playground/run", {
       messages: [{ role: "user", content: "Where is order {{order}}?" }], variables: { order: "A1" }, temperature: 0.3,
     });

@@ -346,17 +346,61 @@ export const updatePromptLabels = (name: string, version: number, body: { newLab
 
 // --- playground (P5) ------------------------------------------------------------
 
-export type PlaygroundMessage = { role: "system" | "user" | "assistant"; content: string } | { type: "placeholder"; name: string };
+export interface ToolCall { id: string; name: string; arguments: string }
+export type PlaygroundMessage =
+  | { role: "system" | "user" | "assistant"; content: string; toolCalls?: ToolCall[] }
+  | { role: "tool"; content: string; toolCallId: string }
+  | { type: "placeholder"; name: string };
 export interface PlaygroundResult {
-  output: string; model: string | null; provider: string; latencyMs: number; tokensIn: number | null; tokensOut: number | null;
-  costUsd: number | null; finishReason: string | null; error: string | null;
+  output: string | null; toolCalls: ToolCall[]; model: string | null; provider: string; latencyMs: number; timeToFirstTokenMs: number | null;
+  tokensIn: number | null; tokensOut: number | null; costUsd: number | null; finishReason: string | null; error: string | null; traceId: string | null;
 }
+export interface PlaygroundConnection { id: string; provider: string; adapter: string; models: string[] }
 export const getPlaygroundConfig = () =>
-  fetchJson<{ provider: string; defaultModel: string | null; configured: boolean }>("/v1/playground/config");
-export const runPlayground = (body: {
+  fetchJson<{ provider: string; defaultModel: string | null; configured: boolean; connections: PlaygroundConnection[] }>("/v1/playground/config");
+export interface PlaygroundRunBody {
   messages: PlaygroundMessage[]; variables?: Record<string, string>; placeholders?: Record<string, unknown>;
-  model?: string; temperature?: number; maxTokens?: number;
-}) => sendJson<PlaygroundResult>("POST", "/v1/playground/run", body);
+  provider?: string; model?: string; temperature?: number; maxTokens?: number;
+  tools?: unknown[]; toolChoice?: unknown; responseFormat?: unknown; trace?: boolean; promptName?: string; promptVersion?: number;
+}
+export const runPlayground = (body: PlaygroundRunBody) => sendJson<PlaygroundResult>("POST", "/v1/playground/run", body);
+
+/** Streamed run: calls onDelta for each text chunk and resolves with the final result. */
+export async function streamPlayground(body: PlaygroundRunBody, onDelta: (text: string) => void): Promise<PlaygroundResult> {
+  const res = await fetch(`${API_BASE}/v1/playground/run`, {
+    method: "POST", headers: authHeaders({ "Content-Type": "application/json" }), body: JSON.stringify({ ...body, stream: true }),
+  });
+  if (!res.ok || !res.body) {
+    const text = await res.text();
+    throw new Error((text ? (JSON.parse(text) as { error?: string }).error : null) ?? `API error: ${res.status}`);
+  }
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  let final: (PlaygroundResult & { type: string }) | null = null;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (value) buf += dec.decode(value, { stream: true });
+    let i: number;
+    while ((i = buf.indexOf("\n\n")) !== -1) {
+      const line = buf.slice(0, i).replace(/^data: /, "");
+      buf = buf.slice(i + 2);
+      const ev = JSON.parse(line) as { type: string; text?: string } & PlaygroundResult;
+      if (ev.type === "delta" && ev.text) onDelta(ev.text);
+      if (ev.type === "done" || ev.type === "error") final = ev;
+    }
+    if (done) break;
+  }
+  if (!final) throw new Error("stream ended without a result");
+  if (final.type === "error") throw new Error(final.error ?? "run failed");
+  return final;
+}
+
+export interface LlmConnection { id: string; provider: string; adapter: string; displaySecretKey: string; baseURL: string | null; customModels: string[]; withDefaultModels: boolean; [k: string]: unknown }
+export const getLlmConnections = () => fetchJson<{ data: LlmConnection[] }>("/v1/llm-connections?limit=100");
+export const upsertLlmConnection = (body: { provider: string; adapter: string; secretKey: string; baseURL?: string; customModels?: string[] }) =>
+  sendJson<LlmConnection>("PUT", "/v1/llm-connections", body);
+export const deleteLlmConnection = (id: string) => sendJson<{ message: string }>("DELETE", `/v1/llm-connections/${encodeURIComponent(id)}`);
 
 // --- prompt automations & protected labels ---------------------------------------
 

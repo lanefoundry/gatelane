@@ -57,7 +57,11 @@
 ### P5 — Playground — 完成 2026-12-06，`tests/integration/worker-playground.test.ts` 6 tests，dashboard 實測
 - [x] `POST /v1/playground/run`：沿用線上評分的 provider 設定（`GATELANE_JUDGE_*`），可覆寫 model、temperature、max tokens、seed；先展開 prompt references 再填變數與 placeholder；成本優先用自訂 model prices；上游錯誤回 502、未設 API key 回 503；`GET /v1/playground/config` 顯示目前 provider
 - [x] Dashboard Playground：從 prompt 版本（保留 reference 原文）或 trace 的 generation 載入、編輯 messages 與 placeholder、共用變數、最多 4 個 variant 並排「Run all」、存成新 prompt 或新版本
-- [ ] 未做：可切換多家 provider（Langfuse 的 LLM connections，需加密存放 API key）、tool calling 與 structured output、streaming、run 記錄成 trace
+- [x] LLM connections（2026-12-06，migration `0014`，`tests/integration/worker-llm-connections.test.ts` 9 tests）：Langfuse 相容 `/api/public/llm-connections`（list、PUT upsert on provider、DELETE），adapter openai（任何相容 base URL）/ anthropic / google-ai-studio，API key 與 extra headers 以 AES-256-GCM 加密；playground 每個 variant 可選 connection 與模型
+- [x] Tool calling 與 structured output（2026-12-06）：三家 provider 的 tools、toolChoice、tool 結果訊息對應（Anthropic 合併 tool_result、Gemini 以 id 找回 function 名稱），JSON schema 輸出（OpenAI `json_schema`、Gemini `responseJsonSchema`、Anthropic 以強制 tool 取得）；dashboard 可「Add tool results and continue」
+- [x] Streaming（2026-12-06）：三家 provider 的 SSE 解析（OpenAI tool_calls 分段、Anthropic input_json_delta、Gemini `alt=sse`），以 SSE 回傳 delta / tool_call / done，記錄 time to first token；本機假 OpenAI 相容伺服器 + dashboard 實測
+- [x] Run 記錄成 trace（2026-12-06）：`trace: true` 建立 environment `playground` 的 trace 與 generation（model parameters、tools、usage buckets、成本、completionStartTime、錯誤時 level ERROR），帶 promptName / promptVersion 時計入 prompt 每版本 metrics
+- 尚未用真實 API key 對三家 provider 實測（環境內沒有 key）；請求格式依官方文件與測試中的回應樣本
 
 ### P6 — SDK 與文件
 - [x] TS / Py tracing SDK（2026-12-06，`tests/integration/sdk-tracing.test.ts` 3 tests、`test_tracing.py` 3 tests）：`trace` / `observe`（含 guardrail）/ `startObservation` / `wrapOpenAI`（含串流），OTLP JSON；Python 輸出已實際送進 Worker 驗證，guardrail 自動產生分數
