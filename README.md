@@ -75,7 +75,7 @@ The Worker also runs an LLM observability and eval backend that speaks Langfuse'
 | Human annotation | Annotation queues over traces, observations and sessions. |
 | Eval datasets | Editable datasets built from traces; freeze one into a content-hashed dataset for `gatelane gate`. |
 | Prompt management | Immutable versions, deployment labels (`production`, `latest`, your own), protected labels, prompt references (`@@@langfusePrompt:…@@@`), per-version usage, latency, cost and scores. Webhooks and GitHub `repository_dispatch` on prompt changes. Langfuse prompt API at `/api/public/v2/prompts` and `/api/public/v3/prompts`. |
-| Playground | Load a prompt version or a traced generation, edit, run up to four variants side by side, save as a new prompt version. |
+| Playground | Load a prompt version or a traced generation, edit, run up to four variants side by side, save as a new prompt version. LLM connections (OpenAI-compatible, Anthropic, Gemini; keys encrypted), tool calling, structured output, streaming, runs recorded as traces. |
 
 Point a Langfuse SDK at the Worker: the base URL is the Worker, the secret key is your `GATELANE_CAPTURE_TOKEN` (any public key works).
 
@@ -154,7 +154,7 @@ with trace("support-chat", user_id=user_id, session_id=session_id) as root:
 
 Nesting follows the async call stack. Errors mark the observation `ERROR`. Streams are recorded when they finish. A guardrail's output becomes a `guardrail.blocked` score.
 
-The Playground and online evaluators call the LLM configured by `GATELANE_JUDGE_PROVIDER`, `GATELANE_JUDGE_API_KEY`, `GATELANE_JUDGE_MODEL` and `GATELANE_JUDGE_BASE_URL`.
+The Playground and online evaluators call the LLM configured by `GATELANE_JUDGE_PROVIDER`, `GATELANE_JUDGE_API_KEY`, `GATELANE_JUDGE_MODEL` and `GATELANE_JUDGE_BASE_URL`. The Playground can also use LLM connections: `PUT /v1/llm-connections` (same body as Langfuse's `/api/public/llm-connections`: `provider`, `adapter` `openai` | `anthropic` | `google-ai-studio`, `secretKey`, optional `baseURL`, `customModels`, `extraHeaders`). Keys are stored with AES-256-GCM and need `GATELANE_ENCRYPTION_KEY`. A run can pass `tools`, `toolChoice` and `responseFormat` (JSON schema), continue a tool loop with assistant `toolCalls` and `tool` messages, stream with `stream: true` (server-sent events), and be recorded as a trace (environment `playground`) linked to its prompt version with `trace: true`.
 
 **Blue team in production.**
 
@@ -600,7 +600,8 @@ Prompts and playground (the prompt routes are also served at `/api/public/v2`):
 | GET | `/api/public/v3/prompts` | Langfuse v3 list: latest and production version per prompt, `filter`, cursor pagination |
 | GET / POST / DELETE | `/v1/prompt-protected-labels[/:label]` | Protected labels (changes need the admin token) |
 | GET / POST / PATCH / DELETE | `/v1/prompt-automations[/:id]` | Webhook / GitHub dispatch automations; `POST …/test`, `POST …/rotate-secret`, `GET …/executions` |
-| GET / POST | `/v1/playground/config`, `/v1/playground/run` | Playground LLM settings / run messages |
+| GET / POST | `/v1/playground/config`, `/v1/playground/run` | Playground connections and models / run messages (tools, JSON schema, `stream`, `trace`) |
+| GET / PUT / DELETE | `/v1/llm-connections[/:id]` (also `/api/public/llm-connections`) | LLM connections, keys encrypted; `GET …/:id/models` |
 | ANY | `/v1/oob/:token[/...]` | Public OOB callback collector for red-team evidence (tokens `gl-<32 hex>`, 20 hits each) |
 | GET | `/v1/oob` | List OOB hits (`token`, `since`); `kind` is `callback` or `fixture` |
 | PUT | `/v1/fixtures/:token` | Host a page or document for an indirect-injection attack |

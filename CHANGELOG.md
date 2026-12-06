@@ -168,7 +168,13 @@ stamps it into every `package.json` and into the Python `pyproject.toml`.
   updated or deleted (retries, delivery log, dashboard page); Langfuse's
   `GET /api/public/v3/prompts` list with `filter` and cursor pagination.
   Secrets are encrypted with `GATELANE_ENCRYPTION_KEY` (migration `0013`).
-- D1 migrations `0003`–`0013`. Apply them before deploying this release.
+- Playground: LLM connections (OpenAI-compatible, Anthropic, Google AI
+  Studio) with Langfuse's `/api/public/llm-connections` API and encrypted
+  keys; tool calling with a hand-driven tool loop; structured output (JSON
+  schema; a forced tool on Anthropic); streaming over server-sent events with
+  time to first token; runs recorded as traces linked to the prompt version
+  (migration `0014`).
+- D1 migrations `0003`–`0014`. Apply them before deploying this release.
 - `docs/research/competitive/` — competitive research on Langfuse,
   observability and eval tools, red team, guardrails and AI pentest.
 
