@@ -27,7 +27,7 @@ export function ProjectsPage() {
     <Layout current="#projects">
       <h1 style={{ fontSize: 24, fontWeight: 700, marginBottom: 8 }}>Projects</h1>
       <p style={{ color: "#4b5563", fontSize: 14, marginBottom: 16 }}>
-        Each project keeps its own traces, dashboards and alerts, and gets its own API keys. Inside a project,
+        Each project keeps its own traces, dashboards, alerts, prompts, evaluation setup and LLM connections, and gets its own API keys. Inside a project,
         tell production and test apart with the trace <code>environment</code>.
       </p>
       {forbidden ? (

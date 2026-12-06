@@ -14,6 +14,15 @@ stamps it into every `package.json` and into the Python `pyproject.toml`.
 
 ### Added
 
+- Worker: prompts, evaluation and LLM connections are project-scoped
+  (multi-project, M2). Prompts (labels, tags, protected labels, automations),
+  eval datasets, score configs, annotation queues, evaluators and online
+  evaluation, LLM connections, the playground and prompt metrics belong to a
+  project; names are unique per project, so two projects can each have a
+  prompt called `greet`. Project keys now work on these routes. Model prices
+  can be shared (admin token, `"shared": true`) or per project, and a
+  project's own price wins. Migration `0017` rebuilds the name-unique tables;
+  existing rows move to `default`.
 - Worker / dashboard: projects (multi-project, M1). One deployment serves
   several apps: traces, observations, scores, sessions, users, metrics,
   dashboards and alerts are scoped to a project, and each project gets its own
@@ -21,7 +30,7 @@ stamps it into every `package.json` and into the Python `pyproject.toml`.
   as-is. Ids stay globally unique: a write to an id owned by another project is
   refused (409). The capture and admin tokens stay instance-wide and pick a
   project with `X-Gatelane-Project` (default `default`, where existing data
-  lives). Routes not scoped yet refuse project keys. Dashboard: project and
+  lives). Instance-wide routes refuse project keys. Dashboard: project and
   environment switchers, Projects page (keys shown once with a ready-to-paste
   config). Migration `0016_projects.sql`.
 - Worker: LLM tracing that accepts Langfuse's wire formats.

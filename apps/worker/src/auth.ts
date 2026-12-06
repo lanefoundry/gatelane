@@ -6,9 +6,9 @@
  *   admin token   GATELANE_ADMIN_TOKEN                                  → instance-wide; may also manage projects and keys
  *
  * Instance-wide tokens pick a project with the `X-Gatelane-Project` header or
- * the `projectId` query parameter. Routes that are not project-scoped yet use
- * `requireToken`, which refuses project keys, so a project key never reaches
- * another project's data.
+ * the `projectId` query parameter. Instance-wide routes (the gate features)
+ * use `requireToken`, which refuses project keys, so a project key never
+ * reaches another project's data.
  */
 import type { Context, MiddlewareHandler } from "hono";
 import type { Env } from "./types.js";
@@ -114,7 +114,7 @@ function guard(accept: (k: AuthKind) => boolean): MiddlewareHandler<AppEnv> {
 
 /** Project keys, the capture token and the admin token: routes whose data is scoped to a project. */
 export const requireProject = guard(() => true);
-/** Capture or admin token only: routes that are not project-scoped yet. */
+/** Capture or admin token only: instance-wide routes. */
 export const requireToken = guard((k) => k !== "project");
 /** Admin token only. */
 export const requireAdmin = guard((k) => k === "admin");

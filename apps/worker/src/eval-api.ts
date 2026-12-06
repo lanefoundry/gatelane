@@ -23,18 +23,18 @@
  */
 import { Hono } from "hono";
 import type { Env } from "./types.js";
-import { requireToken, s, toScoreInput } from "./tracing-api.js";
-import { projectOf } from "./auth.js";
+import { s, toScoreInput } from "./tracing-api.js";
+import { isAdminRequest, projectOf, requireProject, type AppEnv } from "./auth.js";
 import { OBSERVATION_TYPES, ValidationError, getTrace, insertScore, normalizeScore, rowToObservation } from "./tracing-store.js";
 import { EVALUATOR_TARGETS, JUDGE_SCORE_TYPES, REPLY_FORMATS, judgeCallerFromEnv, rowToEvaluator, runEvaluator } from "./online-eval.js";
 
-export const evalApi = new Hono<{ Bindings: Env }>();
+export const evalApi = new Hono<AppEnv>();
 
 for (const path of [
   "/model-prices", "/model-prices/*", "/eval-datasets", "/eval-datasets/*", "/score-configs", "/score-configs/*",
   "/annotation-queues", "/annotation-queues/*", "/evaluators", "/evaluators/*",
 ]) {
-  evalApi.use(path, requireToken);
+  evalApi.use(path, requireProject);
 }
 
 type Row = Record<string, unknown>;
@@ -52,12 +52,14 @@ const requireStr = (v: unknown, field: string): string => {
 // --- model prices ------------------------------------------------------------
 
 evalApi.get("/model-prices", async (c) => {
-  const { results } = await c.env.DB.prepare("SELECT * FROM model_prices ORDER BY created_at DESC").all<Row>();
+  const { results } = await c.env.DB.prepare("SELECT * FROM model_prices WHERE project_id IS NULL OR project_id = ? ORDER BY created_at DESC")
+    .bind(projectOf(c)).all<Row>();
   return c.json({
     prices: results.map((r) => ({
       id: r.id, modelPattern: r.model_pattern, inputPerMillion: r.input_per_million,
       outputPerMillion: r.output_per_million, cacheReadPerMillion: r.cache_read_per_million ?? null,
       cacheWritePerMillion: r.cache_write_per_million ?? null, startDate: r.start_date ?? null, createdAt: r.created_at,
+      shared: r.project_id == null,
     })),
   });
 });
@@ -74,16 +76,23 @@ evalApi.post("/model-prices", async (c) => {
   if ([input, output, cacheRead ?? 0, cacheWrite ?? 0].some((n) => !Number.isFinite(n) || n < 0)) {
     throw new ValidationError("prices must be non-negative numbers");
   }
+  // A shared price (every project) needs the admin token; otherwise the price belongs to the caller's project.
+  const shared = b.shared === true;
+  if (shared && !isAdminRequest(c.env, c.req.header("Authorization"))) {
+    return c.json({ error: "only the admin token may add a price shared by every project" }, 403);
+  }
   const id = crypto.randomUUID();
   await c.env.DB.prepare(
-    `INSERT INTO model_prices (id, model_pattern, input_per_million, output_per_million, cache_read_per_million, cache_write_per_million, start_date)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-  ).bind(id, pattern, input, output, cacheRead, cacheWrite, s(b.startDate) ?? null).run();
+    `INSERT INTO model_prices (id, model_pattern, input_per_million, output_per_million, cache_read_per_million, cache_write_per_million, start_date, project_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).bind(id, pattern, input, output, cacheRead, cacheWrite, s(b.startDate) ?? null, shared ? null : projectOf(c)).run();
   return c.json({ id }, 201);
 });
 
 evalApi.delete("/model-prices/:id", async (c) => {
-  await c.env.DB.prepare("DELETE FROM model_prices WHERE id = ?").bind(c.req.param("id")).run();
+  const admin = isAdminRequest(c.env, c.req.header("Authorization"));
+  await c.env.DB.prepare(`DELETE FROM model_prices WHERE id = ? AND (project_id = ?${admin ? " OR project_id IS NULL" : ""})`)
+    .bind(c.req.param("id"), projectOf(c)).run();
   return c.body(null, 204);
 });
 
@@ -104,8 +113,8 @@ function rowToItem(r: Row) {
   };
 }
 
-async function datasetByName(env: Env, name: string): Promise<Row> {
-  const ds = await env.DB.prepare("SELECT * FROM eval_datasets WHERE name = ?").bind(name).first<Row>();
+async function datasetByName(env: Env, projectId: string, name: string): Promise<Row> {
+  const ds = await env.DB.prepare("SELECT * FROM eval_datasets WHERE project_id = ? AND name = ?").bind(projectId, name).first<Row>();
   if (!ds) throw new NotFound(`dataset "${name}" not found`);
   return ds;
 }
@@ -122,8 +131,8 @@ evalApi.onError((err, c) => {
 evalApi.get("/eval-datasets", async (c) => {
   const { results } = await c.env.DB.prepare(
     `SELECT d.*, (SELECT COUNT(*) FROM eval_dataset_items i WHERE i.dataset_id = d.id AND i.status = 'ACTIVE') AS item_count
-     FROM eval_datasets d ORDER BY d.updated_at DESC`,
-  ).all<Row>();
+     FROM eval_datasets d WHERE d.project_id = ? ORDER BY d.updated_at DESC`,
+  ).bind(projectOf(c)).all<Row>();
   return c.json({
     datasets: results.map((r) => ({
       id: r.id, name: r.name, description: r.description, metadata: json(r.metadata, {}),
@@ -136,13 +145,13 @@ evalApi.post("/eval-datasets", async (c) => {
   const b = await c.req.json<Row>();
   const name = requireStr(b.name, "name");
   const id = crypto.randomUUID();
-  await c.env.DB.prepare("INSERT INTO eval_datasets (id, name, description, metadata) VALUES (?, ?, ?, ?)")
-    .bind(id, name, s(b.description) ?? "", JSON.stringify(b.metadata ?? {})).run();
+  await c.env.DB.prepare("INSERT INTO eval_datasets (id, project_id, name, description, metadata) VALUES (?, ?, ?, ?, ?)")
+    .bind(id, projectOf(c), name, s(b.description) ?? "", JSON.stringify(b.metadata ?? {})).run();
   return c.json({ id, name }, 201);
 });
 
 evalApi.get("/eval-datasets/:name", async (c) => {
-  const ds = await datasetByName(c.env, c.req.param("name"));
+  const ds = await datasetByName(c.env, projectOf(c), c.req.param("name"));
   const status = c.req.query("status");
   const { results } = await c.env.DB.prepare(
     `SELECT * FROM eval_dataset_items WHERE dataset_id = ? ${status ? "AND status = ?" : ""} ORDER BY created_at ASC`,
@@ -154,7 +163,7 @@ evalApi.get("/eval-datasets/:name", async (c) => {
 });
 
 evalApi.post("/eval-datasets/:name/items", async (c) => {
-  const ds = await datasetByName(c.env, c.req.param("name"));
+  const ds = await datasetByName(c.env, projectOf(c), c.req.param("name"));
   const b = await c.req.json<Row>();
   let input = b.input;
   let expected = b.expectedOutput;
@@ -183,19 +192,19 @@ evalApi.post("/eval-datasets/:name/items", async (c) => {
     `INSERT INTO eval_dataset_items (id, dataset_id, input, expected_output, metadata, source_trace_id, source_observation_id, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).bind(id, ds.id, toJson(input), toJson(expected), JSON.stringify(b.metadata ?? {}),
-    sourceTraceId ?? (sourceObservationId ? await traceOfObservation(c.env, sourceObservationId) : null),
+    sourceTraceId ?? (sourceObservationId ? await traceOfObservation(c.env, projectOf(c), sourceObservationId) : null),
     sourceObservationId, ts, ts).run();
   await c.env.DB.prepare("UPDATE eval_datasets SET updated_at = ? WHERE id = ?").bind(ts, ds.id).run();
   return c.json({ id }, 201);
 });
 
-async function traceOfObservation(env: Env, observationId: string): Promise<string | null> {
-  const r = await env.DB.prepare("SELECT trace_id FROM observations WHERE id = ?").bind(observationId).first<Row>();
+async function traceOfObservation(env: Env, projectId: string, observationId: string): Promise<string | null> {
+  const r = await env.DB.prepare("SELECT trace_id FROM observations WHERE id = ? AND project_id = ?").bind(observationId, projectId).first<Row>();
   return (r?.trace_id as string | undefined) ?? null;
 }
 
 evalApi.patch("/eval-datasets/:name/items/:id", async (c) => {
-  const ds = await datasetByName(c.env, c.req.param("name"));
+  const ds = await datasetByName(c.env, projectOf(c), c.req.param("name"));
   const b = await c.req.json<Row>();
   const item = await c.env.DB.prepare("SELECT * FROM eval_dataset_items WHERE id = ? AND dataset_id = ?")
     .bind(c.req.param("id"), ds.id).first<Row>();
@@ -229,7 +238,7 @@ async function sha256(text: string): Promise<string> {
 }
 
 evalApi.post("/eval-datasets/:name/freeze", async (c) => {
-  const ds = await datasetByName(c.env, c.req.param("name"));
+  const ds = await datasetByName(c.env, projectOf(c), c.req.param("name"));
   const { results } = await c.env.DB.prepare(
     "SELECT * FROM eval_dataset_items WHERE dataset_id = ? AND status = 'ACTIVE' ORDER BY id ASC",
   ).bind(ds.id).all<Row>();
@@ -269,7 +278,7 @@ function rowToConfig(r: Row) {
 }
 
 evalApi.get("/score-configs", async (c) => {
-  const { results } = await c.env.DB.prepare("SELECT * FROM score_configs ORDER BY name").all<Row>();
+  const { results } = await c.env.DB.prepare("SELECT * FROM score_configs WHERE project_id = ? ORDER BY name").bind(projectOf(c)).all<Row>();
   return c.json({ configs: results.map(rowToConfig) });
 });
 
@@ -286,22 +295,24 @@ evalApi.post("/score-configs", async (c) => {
   if (min !== null && max !== null && min > max) throw new ValidationError("minValue must be <= maxValue");
   const id = crypto.randomUUID();
   await c.env.DB.prepare(
-    "INSERT INTO score_configs (id, name, data_type, min_value, max_value, categories, description) VALUES (?, ?, ?, ?, ?, ?, ?)",
-  ).bind(id, name, dataType, min, max, categories ? JSON.stringify(categories) : null, s(b.description) ?? "").run();
+    "INSERT INTO score_configs (id, project_id, name, data_type, min_value, max_value, categories, description) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+  ).bind(id, projectOf(c), name, dataType, min, max, categories ? JSON.stringify(categories) : null, s(b.description) ?? "").run();
   return c.json({ id }, 201);
 });
 
 evalApi.patch("/score-configs/:id", async (c) => {
   const b = await c.req.json<Row>();
   if (typeof b.archived !== "boolean") throw new ValidationError("archived (boolean) is required");
-  await c.env.DB.prepare("UPDATE score_configs SET archived = ? WHERE id = ?").bind(b.archived ? 1 : 0, c.req.param("id")).run();
+  const r = await c.env.DB.prepare("UPDATE score_configs SET archived = ? WHERE id = ? AND project_id = ?")
+    .bind(b.archived ? 1 : 0, c.req.param("id"), projectOf(c)).run();
+  if (!Number(r.meta?.changes ?? 0)) throw new NotFound("score config not found");
   return c.json({ id: c.req.param("id"), archived: b.archived });
 });
 
 // --- annotation queues -----------------------------------------------------------
 
-async function queueById(env: Env, id: string): Promise<Row> {
-  const q = await env.DB.prepare("SELECT * FROM annotation_queues WHERE id = ?").bind(id).first<Row>();
+async function queueById(env: Env, projectId: string, id: string): Promise<Row> {
+  const q = await env.DB.prepare("SELECT * FROM annotation_queues WHERE id = ? AND project_id = ?").bind(id, projectId).first<Row>();
   if (!q) throw new NotFound("queue not found");
   return q;
 }
@@ -311,8 +322,8 @@ evalApi.get("/annotation-queues", async (c) => {
     `SELECT q.*,
        (SELECT COUNT(*) FROM annotation_queue_items i WHERE i.queue_id = q.id AND i.status = 'PENDING') AS pending,
        (SELECT COUNT(*) FROM annotation_queue_items i WHERE i.queue_id = q.id AND i.status = 'COMPLETED') AS completed
-     FROM annotation_queues q ORDER BY q.created_at DESC`,
-  ).all<Row>();
+     FROM annotation_queues q WHERE q.project_id = ? ORDER BY q.created_at DESC`,
+  ).bind(projectOf(c)).all<Row>();
   return c.json({
     queues: results.map((r) => ({
       id: r.id, name: r.name, description: r.description, scoreConfigIds: json(r.score_config_ids, []),
@@ -327,21 +338,21 @@ evalApi.post("/annotation-queues", async (c) => {
   const configIds = Array.isArray(b.scoreConfigIds) ? b.scoreConfigIds.map(String) : [];
   if (configIds.length === 0) throw new ValidationError("scoreConfigIds must list at least one score config");
   for (const id of configIds) {
-    const cfg = await c.env.DB.prepare("SELECT id FROM score_configs WHERE id = ?").bind(id).first();
+    const cfg = await c.env.DB.prepare("SELECT id FROM score_configs WHERE id = ? AND project_id = ?").bind(id, projectOf(c)).first();
     if (!cfg) throw new ValidationError(`score config "${id}" not found`);
   }
   const id = crypto.randomUUID();
-  await c.env.DB.prepare("INSERT INTO annotation_queues (id, name, description, score_config_ids) VALUES (?, ?, ?, ?)")
-    .bind(id, name, s(b.description) ?? "", JSON.stringify(configIds)).run();
+  await c.env.DB.prepare("INSERT INTO annotation_queues (id, project_id, name, description, score_config_ids) VALUES (?, ?, ?, ?, ?)")
+    .bind(id, projectOf(c), name, s(b.description) ?? "", JSON.stringify(configIds)).run();
   return c.json({ id }, 201);
 });
 
 evalApi.get("/annotation-queues/:id", async (c) => {
-  const q = await queueById(c.env, c.req.param("id"));
+  const q = await queueById(c.env, projectOf(c), c.req.param("id"));
   const ids = json(q.score_config_ids, []) as string[];
   const configs = [];
   for (const id of ids) {
-    const r = await c.env.DB.prepare("SELECT * FROM score_configs WHERE id = ?").bind(id).first<Row>();
+    const r = await c.env.DB.prepare("SELECT * FROM score_configs WHERE id = ? AND project_id = ?").bind(id, q.project_id).first<Row>();
     if (r) configs.push(rowToConfig(r));
   }
   return c.json({ id: q.id, name: q.name, description: q.description, scoreConfigs: configs, createdAt: q.created_at });
@@ -350,7 +361,7 @@ evalApi.get("/annotation-queues/:id", async (c) => {
 const OBJECT_TYPES = ["TRACE", "OBSERVATION", "SESSION"] as const;
 
 evalApi.post("/annotation-queues/:id/items", async (c) => {
-  const q = await queueById(c.env, c.req.param("id"));
+  const q = await queueById(c.env, projectOf(c), c.req.param("id"));
   const b = await c.req.json<Row>();
   const list = (Array.isArray(b.items) ? b.items : [b]) as Row[];
   let added = 0;
@@ -364,8 +375,11 @@ evalApi.post("/annotation-queues/:id/items", async (c) => {
       if (!t) throw new NotFound(`trace "${objectId}" not found`);
       traceId = objectId;
     } else if (objectType === "OBSERVATION") {
-      traceId = await traceOfObservation(c.env, objectId);
+      traceId = await traceOfObservation(c.env, projectOf(c), objectId);
       if (!traceId) throw new NotFound(`observation "${objectId}" not found`);
+    } else {
+      const t = await c.env.DB.prepare("SELECT 1 FROM traces WHERE session_id = ? AND project_id = ? LIMIT 1").bind(objectId, projectOf(c)).first();
+      if (!t) throw new NotFound(`session "${objectId}" not found`);
     }
     const r = await c.env.DB.prepare(
       `INSERT OR IGNORE INTO annotation_queue_items (id, queue_id, object_type, object_id, trace_id) VALUES (?, ?, ?, ?, ?)`,
@@ -384,7 +398,7 @@ function rowToQueueItem(r: Row) {
 }
 
 evalApi.get("/annotation-queues/:id/items", async (c) => {
-  const q = await queueById(c.env, c.req.param("id"));
+  const q = await queueById(c.env, projectOf(c), c.req.param("id"));
   const status = c.req.query("status");
   const { results } = await c.env.DB.prepare(
     `SELECT * FROM annotation_queue_items WHERE queue_id = ? ${status ? "AND status = ?" : ""} ORDER BY created_at ASC LIMIT 500`,
@@ -394,7 +408,7 @@ evalApi.get("/annotation-queues/:id/items", async (c) => {
 
 /** Claim the next pending item: items already assigned to this user first, then unassigned ones. */
 evalApi.post("/annotation-queues/:id/next", async (c) => {
-  const q = await queueById(c.env, c.req.param("id"));
+  const q = await queueById(c.env, projectOf(c), c.req.param("id"));
   const b = await c.req.json<Row>().catch(() => ({} as Row));
   const user = s(b.user) ?? "anonymous";
   const row = await c.env.DB.prepare(
@@ -408,7 +422,7 @@ evalApi.post("/annotation-queues/:id/next", async (c) => {
 });
 
 evalApi.post("/annotation-queues/:id/items/:itemId/complete", async (c) => {
-  const q = await queueById(c.env, c.req.param("id"));
+  const q = await queueById(c.env, projectOf(c), c.req.param("id"));
   const item = await c.env.DB.prepare("SELECT * FROM annotation_queue_items WHERE id = ? AND queue_id = ?")
     .bind(c.req.param("itemId"), q.id).first<Row>();
   if (!item) throw new NotFound("item not found");
@@ -428,19 +442,15 @@ evalApi.post("/annotation-queues/:id/items/:itemId/complete", async (c) => {
   for (const sc of scores) {
     const configId = requireStr(sc.configId, "scores[].configId");
     if (!allowed.has(configId)) throw new ValidationError(`score config "${configId}" is not part of this queue`);
-    const cfg = await c.env.DB.prepare("SELECT name, data_type FROM score_configs WHERE id = ?").bind(configId).first<Row>();
+    const cfg = await c.env.DB.prepare("SELECT name, data_type FROM score_configs WHERE id = ? AND project_id = ?").bind(configId, q.project_id).first<Row>();
     if (!cfg) throw new ValidationError(`score config "${configId}" not found`);
     inputs.push({
       ...toScoreInput({ ...sc, name: cfg.name, dataType: cfg.data_type }),
       ...target, configId, queueId: q.id as string, source: "ANNOTATION" as const, author,
     });
   }
-  for (const input of inputs) await normalizeScore(c.env, input);
-  // The score goes to the annotated trace's project (queues are instance-wide until M2).
-  const owner = item.trace_id
-    ? await c.env.DB.prepare("SELECT project_id FROM traces WHERE id = ?").bind(item.trace_id).first<{ project_id: string }>()
-    : null;
-  const projectId = owner?.project_id ?? projectOf(c);
+  const projectId = String(q.project_id);
+  for (const input of inputs) await normalizeScore(c.env, projectId, input);
   const ids: string[] = [];
   for (const input of inputs) ids.push(await insertScore(c.env, projectId, input));
   await c.env.DB.prepare(
@@ -450,6 +460,12 @@ evalApi.post("/annotation-queues/:id/items/:itemId/complete", async (c) => {
 });
 
 // --- online evaluators -----------------------------------------------------------
+
+async function evaluatorById(env: Env, projectId: string, id: string): Promise<Row> {
+  const row = await env.DB.prepare("SELECT * FROM evaluators WHERE id = ? AND project_id = ?").bind(id, projectId).first<Row>();
+  if (!row) throw new NotFound("evaluator not found");
+  return row;
+}
 
 function parseEvaluatorBody(b: Row, partial: boolean) {
   const out: Row = {};
@@ -508,17 +524,17 @@ evalApi.get("/evaluators", async (c) => {
     `SELECT e.*,
        (SELECT COUNT(*) FROM evaluator_jobs j WHERE j.evaluator_id = e.id AND j.status = 'COMPLETED') AS completed,
        (SELECT COUNT(*) FROM evaluator_jobs j WHERE j.evaluator_id = e.id AND j.status = 'ERROR') AS errors
-     FROM evaluators e ORDER BY e.created_at DESC`,
-  ).all<Row>();
+     FROM evaluators e WHERE e.project_id = ? ORDER BY e.created_at DESC`,
+  ).bind(projectOf(c)).all<Row>();
   return c.json({ evaluators: results.map((r) => ({ ...rowToEvaluator(r), completed: r.completed, errors: r.errors })) });
 });
 
 evalApi.post("/evaluators", async (c) => {
   const fields = parseEvaluatorBody(await c.req.json<Row>(), false);
   const id = crypto.randomUUID();
-  const cols = ["id", ...Object.keys(fields)];
+  const cols = ["id", "project_id", ...Object.keys(fields)];
   await c.env.DB.prepare(`INSERT INTO evaluators (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`)
-    .bind(id, ...Object.values(fields)).run();
+    .bind(id, projectOf(c), ...Object.values(fields)).run();
   return c.json({ id }, 201);
 });
 
@@ -526,21 +542,21 @@ evalApi.patch("/evaluators/:id", async (c) => {
   const fields = parseEvaluatorBody(await c.req.json<Row>(), true);
   if (Object.keys(fields).length === 0) throw new ValidationError("nothing to update");
   const sets = Object.keys(fields).map((k) => `${k} = ?`).join(", ");
-  const r = await c.env.DB.prepare(`UPDATE evaluators SET ${sets}, updated_at = ? WHERE id = ?`)
-    .bind(...Object.values(fields), now(), c.req.param("id")).run();
+  const r = await c.env.DB.prepare(`UPDATE evaluators SET ${sets}, updated_at = ? WHERE id = ? AND project_id = ?`)
+    .bind(...Object.values(fields), now(), c.req.param("id"), projectOf(c)).run();
   if (!Number(r.meta?.changes ?? 0)) throw new NotFound("evaluator not found");
   return c.json({ id: c.req.param("id") });
 });
 
 evalApi.post("/evaluators/:id/run", async (c) => {
-  const row = await c.env.DB.prepare("SELECT * FROM evaluators WHERE id = ?").bind(c.req.param("id")).first<Row>();
-  if (!row) throw new NotFound("evaluator not found");
+  const row = await evaluatorById(c.env, projectOf(c), c.req.param("id"));
   const b = await c.req.json<Row>().catch(() => ({} as Row));
   const summary = await runEvaluator(c.env, rowToEvaluator(row), judgeCallerFromEnv(c.env), { since: s(b.since) ?? undefined });
   return c.json(summary);
 });
 
 evalApi.get("/evaluators/:id/jobs", async (c) => {
+  await evaluatorById(c.env, projectOf(c), c.req.param("id"));
   const status = c.req.query("status");
   const { results } = await c.env.DB.prepare(
     `SELECT * FROM evaluator_jobs WHERE evaluator_id = ? ${status ? "AND status = ?" : ""} ORDER BY created_at DESC LIMIT 200`,

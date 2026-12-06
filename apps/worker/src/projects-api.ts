@@ -4,7 +4,7 @@
  *   GET    /v1/projects
  *   POST   /v1/projects                       { id?, name }
  *   PATCH  /v1/projects/:id                   { name }
- *   DELETE /v1/projects/:id                   only when it holds no traces, dashboards or alerts
+ *   DELETE /v1/projects/:id                   only when it holds no traces, dashboards, alerts, prompts, datasets, evaluators or LLM connections
  *   GET    /v1/projects/:id/api-keys
  *   POST   /v1/projects/:id/api-keys          { note? } → { publicKey, secretKey } (the secret is shown once)
  *   DELETE /v1/projects/:id/api-keys/:keyId   revoke
@@ -87,7 +87,7 @@ projectsApi.delete("/projects/:id", async (c) => {
   const id = c.req.param("id");
   if (id === DEFAULT_PROJECT) return c.json({ error: "the default project cannot be deleted" }, 400);
   if (!(await project(c, id))) return c.json({ error: "project not found" }, 404);
-  for (const table of ["traces", "dashboards", "alert_rules"]) {
+  for (const table of ["traces", "dashboards", "alert_rules", "prompts", "eval_datasets", "evaluators", "llm_connections"]) {
     const used = await c.env.DB.prepare(`SELECT 1 FROM ${table} WHERE project_id = ? LIMIT 1`).bind(id).first();
     if (used) return c.json({ error: `project still has ${table.replace("_", " ")}; delete them first` }, 409);
   }

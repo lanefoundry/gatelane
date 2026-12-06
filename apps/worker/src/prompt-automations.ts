@@ -23,7 +23,8 @@
  */
 import { Hono } from "hono";
 import type { Env } from "./types.js";
-import { requireToken } from "./tracing-api.js";
+import type { Context } from "hono";
+import { projectOf, requireProject, type AppEnv } from "./auth.js";
 import { ValidationError } from "./tracing-store.js";
 import { EncryptionUnavailable, decryptSecret, encryptSecret, maskSecret } from "./secrets.js";
 import type { PromptRecord } from "./prompts-store.js";
@@ -159,9 +160,9 @@ export async function runAfterResponse(executionCtx: () => { waitUntil?: (p: Pro
 }
 
 /** Deliver one prompt event to every enabled automation that watches it. */
-export async function dispatchPromptEvents(env: Env, events: { action: PromptAction; prompt: PromptRecord }[]): Promise<void> {
+export async function dispatchPromptEvents(env: Env, projectId: string, events: { action: PromptAction; prompt: PromptRecord }[]): Promise<void> {
   if (events.length === 0) return;
-  const { results } = await env.DB.prepare("SELECT * FROM prompt_automations WHERE enabled = 1").all<Row>();
+  const { results } = await env.DB.prepare("SELECT * FROM prompt_automations WHERE enabled = 1 AND project_id = ?").bind(projectId).all<Row>();
   const automations = results.map(toAutomation);
   const jobs: Promise<void>[] = [];
   for (const ev of events) {
@@ -177,9 +178,9 @@ export async function dispatchPromptEvents(env: Env, events: { action: PromptAct
 
 // --- API ------------------------------------------------------------------------
 
-export const promptAutomationsApi = new Hono<{ Bindings: Env }>();
-promptAutomationsApi.use("/prompt-automations", requireToken);
-promptAutomationsApi.use("/prompt-automations/*", requireToken);
+export const promptAutomationsApi = new Hono<AppEnv>();
+promptAutomationsApi.use("/prompt-automations", requireProject);
+promptAutomationsApi.use("/prompt-automations/*", requireProject);
 promptAutomationsApi.onError((err, c) => {
   if (err instanceof EncryptionUnavailable) return c.json({ error: err.message }, 503);
   if (err instanceof ValidationError || err instanceof SyntaxError) return c.json({ error: err.message }, 400);
@@ -239,7 +240,7 @@ async function view(env: Env, r: Row) {
 }
 
 promptAutomationsApi.get("/prompt-automations", async (c) => {
-  const { results } = await c.env.DB.prepare("SELECT * FROM prompt_automations ORDER BY created_at DESC").all<Row>();
+  const { results } = await c.env.DB.prepare("SELECT * FROM prompt_automations WHERE project_id = ? ORDER BY created_at DESC").bind(projectOf(c)).all<Row>();
   return c.json({ automations: await Promise.all(results.map((r) => view(c.env, r))) });
 });
 
@@ -273,17 +274,17 @@ promptAutomationsApi.post("/prompt-automations", async (c) => {
   }
   const id = crypto.randomUUID();
   await c.env.DB.prepare(
-    `INSERT INTO prompt_automations (id, name, events, prompt_names, action_type, url, headers, event_type, secret_enc)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO prompt_automations (id, name, events, prompt_names, action_type, url, headers, event_type, secret_enc, project_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).bind(id, name, JSON.stringify(events), promptNames ? JSON.stringify(promptNames) : null, actionType, url,
-    JSON.stringify(headers), eventType, await encryptSecret(c.env, secret)).run();
+    JSON.stringify(headers), eventType, await encryptSecret(c.env, secret), projectOf(c)).run();
   const row = await c.env.DB.prepare("SELECT * FROM prompt_automations WHERE id = ?").bind(id).first<Row>();
   // The webhook signing secret is shown once; a GitHub token is never returned.
   return c.json({ ...(await view(c.env, row!)), ...(actionType === "webhook" ? { secret } : {}) }, 201);
 });
 
-async function load(c: { env: Env }, id: string): Promise<Row | null> {
-  return c.env.DB.prepare("SELECT * FROM prompt_automations WHERE id = ?").bind(id).first<Row>();
+async function load(c: Context<AppEnv>, id: string): Promise<Row | null> {
+  return c.env.DB.prepare("SELECT * FROM prompt_automations WHERE id = ? AND project_id = ?").bind(id, projectOf(c)).first<Row>();
 }
 
 promptAutomationsApi.patch("/prompt-automations/:id", async (c) => {
@@ -308,8 +309,10 @@ promptAutomationsApi.patch("/prompt-automations/:id", async (c) => {
 });
 
 promptAutomationsApi.delete("/prompt-automations/:id", async (c) => {
-  await c.env.DB.prepare("DELETE FROM prompt_automations WHERE id = ?").bind(c.req.param("id")).run();
-  await c.env.DB.prepare("DELETE FROM prompt_automation_executions WHERE automation_id = ?").bind(c.req.param("id")).run();
+  const row = await load(c, c.req.param("id"));
+  if (!row) return c.body(null, 204);
+  await c.env.DB.prepare("DELETE FROM prompt_automations WHERE id = ?").bind(row.id).run();
+  await c.env.DB.prepare("DELETE FROM prompt_automation_executions WHERE automation_id = ?").bind(row.id).run();
   return c.body(null, 204);
 });
 
@@ -339,9 +342,11 @@ promptAutomationsApi.post("/prompt-automations/:id/test", async (c) => {
 });
 
 promptAutomationsApi.get("/prompt-automations/:id/executions", async (c) => {
+  const row = await load(c, c.req.param("id"));
+  if (!row) return c.json({ error: "automation not found" }, 404);
   const { results } = await c.env.DB.prepare(
     "SELECT * FROM prompt_automation_executions WHERE automation_id = ? ORDER BY created_at DESC LIMIT 100",
-  ).bind(c.req.param("id")).all<Row>();
+  ).bind(row.id).all<Row>();
   return c.json({
     executions: results.map((r) => ({
       id: r.id, eventId: r.event_id, action: r.action, promptName: r.prompt_name, promptVersion: r.prompt_version,

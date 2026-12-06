@@ -40,14 +40,14 @@
 - [x] 內部寫分數的地方（guardrail 自動評分、線上評分）用 trace 所屬的專案
 - [x] Dashboard：專案切換、環境切換、Projects 頁
 - [x] 測試：A 專案 key 讀不到、寫不進 B 專案；舊 token 仍寫入 default；admin 可切換專案
-- [ ] 部署並遷移線上 D1；nobodyclimb 繼續用舊 token 寫入 default
+- [x] 部署並遷移線上 D1；nobodyclimb 繼續用舊 token 寫入 default（PR #27，2026-12-07 部署；遷移前 Time Travel bookmark `0000003f-00000000-00005139-b213353d9aad94a75d78289f3140687b`）
 
 ### M2 — 其餘 Langfuse 資源改成專案範圍
-- [ ] prompts（含 labels、tags、protected labels、automations）：重建表，名稱 + 專案唯一
-- [ ] eval datasets / items、score configs、annotation queues、evaluators / jobs、線上評分
-- [ ] LLM connections、playground
-- [ ] model prices：`project_id` 可為空（空值＝全域共用），專案價格優先
-- [ ] 這些端點開放專案 key
+- [x] prompts（含 labels、tags、protected labels、automations）：重建表，名稱 + 專案唯一
+- [x] eval datasets / items、score configs、annotation queues、evaluators / jobs、線上評分
+- [x] LLM connections、playground
+- [x] model prices：`project_id` 可為空（空值＝全域共用），專案價格優先
+- [x] 這些端點開放專案 key
 
 ### M3 — 接入三個專案
 - [ ] `default` 改名為 nobodyclimb，換成 nobodyclimb 專屬 key（preview / production 共用，用 environment 區分）
@@ -57,3 +57,4 @@
 ## 進度紀錄
 - 2026-12-06：計畫建立
 - 2026-12-07：M1 程式完成；新增 `GET /v1/environments`（環境下拉選單）與 `GET /v1/whoami`。prompt metrics（`/v1/prompts/:name/metrics`）仍跨專案彙總，M2 一併處理
+- 2026-12-07：M2 程式完成（migration 0017）。有子表的 eval_datasets、annotation_queues 連同子表一起重建：D1 強制外鍵，先刪有子資料的父表會累積違規、rename 不會清掉，`defer_foreign_keys` 救不了

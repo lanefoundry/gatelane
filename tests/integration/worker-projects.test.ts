@@ -115,14 +115,13 @@ describe("projects and API keys", () => {
     expect((await call("PATCH", "/api/public/generations", basic(b.pk, b.sk), { generationId: "shared-g", output: "x" })).status).toBe(404);
   });
 
-  it("keeps the capture token working for the default project, and keeps project keys off routes that are not scoped yet", async () => {
+  it("keeps the capture token working for the default project, and keeps project keys off instance-wide routes", async () => {
     const a = await makeProject("alpha");
     await call("POST", "/api/public/ingestion", basic("pk-lf-anything", CAPTURE), batch("legacy"));
     expect((await call("GET", "/v1/traces", `Bearer ${CAPTURE}`)).json.traces.map((t: Json) => t.id)).toEqual(["legacy"]);
     expect((await call("GET", "/v1/traces", basic(a.pk, a.sk))).json.traces).toEqual([]);
 
-    expect((await call("GET", "/v1/prompts", basic(a.pk, a.sk))).status).toBe(403);
-    expect((await call("GET", "/v1/evaluators", basic(a.pk, a.sk))).status).toBe(403);
+    expect((await call("GET", "/v1/oob?token=x", basic(a.pk, a.sk))).status).toBe(403);
     expect((await call("GET", "/v1/whoami", basic(a.pk, a.sk))).json).toEqual({ kind: "project", projectId: "alpha" });
   });
 
@@ -167,5 +166,101 @@ describe("projects and API keys", () => {
     expect((await call("DELETE", `/v1/projects/${a.id}/api-keys/${a.keyId}`, admin)).status).toBe(204);
     expect((await call("GET", "/v1/traces", basic(a.pk, a.sk))).status).toBe(401);
     expect((await call("DELETE", "/v1/projects/default", admin)).status).toBe(400);
+  });
+
+  it("scopes prompts, protected labels and prompt automations per project", async () => {
+    const a = await makeProject("alpha");
+    const b = await makeProject("beta");
+    const A = basic(a.pk, a.sk);
+    const B = basic(b.pk, b.sk);
+    // The same name lives in both projects with its own version numbers.
+    expect((await call("POST", "/v1/prompts", A, { name: "greet", prompt: "hi from a", labels: ["production"] })).json.version).toBe(1);
+    expect((await call("POST", "/v1/prompts", A, { name: "greet", prompt: "hi again", labels: ["production"] })).json.version).toBe(2);
+    expect((await call("POST", "/v1/prompts", B, { name: "greet", prompt: "hi from b", labels: ["production"] })).json.version).toBe(1);
+    expect((await call("GET", "/api/public/v2/prompts/greet", A)).json.prompt).toBe("hi again");
+    expect((await call("GET", "/api/public/v2/prompts/greet", B)).json.prompt).toBe("hi from b");
+    expect((await call("GET", "/v1/prompts", B)).json.data.map((p: Json) => p.versions)).toEqual([[1]]);
+    expect((await call("GET", "/api/public/v3/prompts", A)).json.data.map((p: Json) => p.latestVersion)).toEqual([2]);
+    expect((await call("GET", "/v1/prompts", admin)).json.data).toEqual([]);
+
+    // A protected label in alpha does not protect beta's label.
+    await call("POST", "/v1/prompt-protected-labels", admin, { label: "production" }, { "X-Gatelane-Project": "alpha" });
+    expect((await call("POST", "/v1/prompts", A, { name: "greet", prompt: "x", labels: ["production"] })).status).toBe(403);
+    expect((await call("POST", "/v1/prompts", B, { name: "greet", prompt: "y", labels: ["production"] })).status).toBe(200);
+
+    // Deleting in beta leaves alpha alone.
+    expect((await call("DELETE", "/api/public/v2/prompts/greet", B)).status).toBe(204);
+    expect((await call("GET", "/v1/prompts/greet/versions", A)).json.versions).toHaveLength(2);
+
+    env.GATELANE_ENCRYPTION_KEY = "0".repeat(64);
+    const auto = await call("POST", "/v1/prompt-automations", A, { name: "hook", events: ["created"], action: { type: "webhook", url: "http://localhost:9/x" } });
+    expect(auto.status).toBe(201);
+    expect((await call("GET", "/v1/prompt-automations", B)).json.automations).toEqual([]);
+    expect((await call("GET", `/v1/prompt-automations/${auto.json.id}/executions`, B)).status).toBe(404);
+    await call("DELETE", `/v1/prompt-automations/${auto.json.id}`, B);
+    expect((await call("GET", "/v1/prompt-automations", A)).json.automations).toHaveLength(1);
+  });
+
+  it("scopes datasets, score configs, annotation queues, evaluators, LLM connections and model prices", async () => {
+    const a = await makeProject("alpha");
+    const b = await makeProject("beta");
+    const A = basic(a.pk, a.sk);
+    const B = basic(b.pk, b.sk);
+    await call("POST", "/api/public/ingestion", A, batch("ta"));
+    await call("POST", "/api/public/ingestion", B, batch("tb"));
+
+    // Same dataset name in both projects; items cannot be copied from another project's trace.
+    expect((await call("POST", "/v1/eval-datasets", A, { name: "golden" })).status).toBe(201);
+    expect((await call("POST", "/v1/eval-datasets", B, { name: "golden" })).status).toBe(201);
+    expect((await call("POST", "/v1/eval-datasets/golden/items", A, { sourceTraceId: "tb" })).status).toBe(404);
+    expect((await call("POST", "/v1/eval-datasets/golden/items", A, { input: "q" })).status).toBe(201);
+    expect((await call("GET", "/v1/eval-datasets/golden", B)).json.items).toEqual([]);
+
+    const cfgA = await call("POST", "/v1/score-configs", A, { name: "quality", dataType: "NUMERIC", minValue: 0, maxValue: 1 });
+    expect((await call("POST", "/v1/score-configs", B, { name: "quality", dataType: "NUMERIC" })).status).toBe(201);
+    expect((await call("PATCH", `/v1/score-configs/${cfgA.json.id}`, B, { archived: true })).status).toBe(404);
+    // Beta cannot build a queue on alpha's config, nor score against it.
+    expect((await call("POST", "/v1/annotation-queues", B, { name: "q", scoreConfigIds: [cfgA.json.id] })).status).toBe(400);
+    expect((await call("POST", "/v1/scores", B, { traceId: "tb", name: "quality", value: 0.5, configId: cfgA.json.id })).status).toBe(400);
+    const qA = await call("POST", "/v1/annotation-queues", A, { name: "review", scoreConfigIds: [cfgA.json.id] });
+    expect((await call("GET", `/v1/annotation-queues/${qA.json.id}`, B)).status).toBe(404);
+    expect((await call("POST", `/v1/annotation-queues/${qA.json.id}/items`, A, { objectType: "TRACE", objectId: "tb" })).status).toBe(404);
+    expect((await call("POST", `/v1/annotation-queues/${qA.json.id}/items`, A, { objectType: "SESSION", objectId: "nope" })).status).toBe(404);
+    expect((await call("POST", `/v1/annotation-queues/${qA.json.id}/items`, A, { objectType: "TRACE", objectId: "ta" })).json.added).toBe(1);
+    const item = (await call("POST", `/v1/annotation-queues/${qA.json.id}/next`, A, { user: "r" })).json.item;
+    const done = await call("POST", `/v1/annotation-queues/${qA.json.id}/items/${item.id}/complete`, A, { scores: [{ configId: cfgA.json.id, value: 1 }] });
+    expect(done.status).toBe(200);
+    expect((await call("GET", "/v1/scores", A)).json.scores.map((s: Json) => s.name).sort()).toEqual(["ok", "quality"]);
+
+    const ev = await call("POST", "/v1/evaluators", A, { name: "judge", prompt: "Rate {{output}}", scoreName: "judge" });
+    expect((await call("POST", "/v1/evaluators", B, { name: "judge", prompt: "Rate {{output}}", scoreName: "judge" })).status).toBe(201);
+    expect((await call("GET", "/v1/evaluators", B)).json.evaluators).toHaveLength(1);
+    expect((await call("POST", `/v1/evaluators/${ev.json.id}/run`, B, {})).status).toBe(404);
+    expect((await call("GET", `/v1/evaluators/${ev.json.id}/jobs`, B)).status).toBe(404);
+    // Running alpha's evaluator only looks at alpha's traces (past ones: the window ends at now - delay).
+    await call("POST", "/api/public/ingestion", A, batch("pa", { timestamp: "2026-12-02T00:00:00.000Z" }));
+    await call("POST", "/api/public/ingestion", B, batch("pb", { timestamp: "2026-12-02T00:00:00.000Z" }));
+    const run = await call("POST", `/v1/evaluators/${ev.json.id}/run`, A, { since: "2026-12-01T00:00:00Z" });
+    expect(run.status).toBe(200);
+    const jobs = (await call("GET", `/v1/evaluators/${ev.json.id}/jobs`, A)).json.jobs;
+    expect(jobs.map((j: Json) => j.traceId)).toEqual(["pa"]);
+
+    env.GATELANE_ENCRYPTION_KEY = "0".repeat(64);
+    const conn = { provider: "my-openai", adapter: "openai", secretKey: "sk-test-123456" };
+    expect((await call("PUT", "/v1/llm-connections", A, conn)).status).toBe(200);
+    expect((await call("PUT", "/v1/llm-connections", B, { ...conn, secretKey: "sk-other-999999" })).status).toBe(200);
+    const listA = (await call("GET", "/v1/llm-connections", A)).json;
+    expect(JSON.stringify(listA)).toContain("3456");
+    expect(JSON.stringify(listA)).not.toContain("9999");
+
+    // Prices: a project price wins over a shared one; only the admin token adds shared prices.
+    expect((await call("POST", "/v1/model-prices", A, { modelPattern: "^m$", inputPerMillion: 1, outputPerMillion: 1, shared: true })).status).toBe(403);
+    expect((await call("POST", "/v1/model-prices", admin, { modelPattern: "^m$", inputPerMillion: 1000000, outputPerMillion: 0, shared: true })).status).toBe(201);
+    expect((await call("POST", "/v1/model-prices", A, { modelPattern: "^m$", inputPerMillion: 2000000, outputPerMillion: 0 })).status).toBe(201);
+    expect((await call("GET", "/v1/model-prices", B)).json.prices.map((p: Json) => p.shared)).toEqual([true]);
+    await call("POST", "/api/public/ingestion", A, batch("ta2"));
+    await call("POST", "/api/public/ingestion", B, batch("tb2"));
+    expect((await call("GET", "/v1/traces/ta2", A)).json.observations[0].costUsd).toBe(20);
+    expect((await call("GET", "/v1/traces/tb2", B)).json.observations[0].costUsd).toBe(10);
   });
 });

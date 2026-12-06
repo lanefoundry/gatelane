@@ -96,21 +96,21 @@ function checkPrompt(type: PromptType, prompt: unknown): string | ChatMessage[] 
   });
 }
 
-export async function labelsByVersion(env: Env, name: string): Promise<Map<number, string[]>> {
-  const { results } = await env.DB.prepare("SELECT label, version FROM prompt_labels WHERE name = ? ORDER BY label")
-    .bind(name).all<{ label: string; version: number }>();
+export async function labelsByVersion(env: Env, projectId: string, name: string): Promise<Map<number, string[]>> {
+  const { results } = await env.DB.prepare("SELECT label, version FROM prompt_labels WHERE project_id = ? AND name = ? ORDER BY label")
+    .bind(projectId, name).all<{ label: string; version: number }>();
   const out = new Map<number, string[]>();
   for (const r of results) out.set(Number(r.version), [...(out.get(Number(r.version)) ?? []), r.label]);
   return out;
 }
 
-async function latestVersion(env: Env, name: string): Promise<number | null> {
-  const r = await env.DB.prepare("SELECT MAX(version) AS v FROM prompts WHERE name = ?").bind(name).first<{ v: number | null }>();
+async function latestVersion(env: Env, projectId: string, name: string): Promise<number | null> {
+  const r = await env.DB.prepare("SELECT MAX(version) AS v FROM prompts WHERE project_id = ? AND name = ?").bind(projectId, name).first<{ v: number | null }>();
   return r?.v == null ? null : Number(r.v);
 }
 
-async function tagsFor(env: Env, name: string): Promise<string[]> {
-  const r = await env.DB.prepare("SELECT tags FROM prompt_tags WHERE name = ?").bind(name).first<{ tags: string }>();
+async function tagsFor(env: Env, projectId: string, name: string): Promise<string[]> {
+  const r = await env.DB.prepare("SELECT tags FROM prompt_tags WHERE project_id = ? AND name = ?").bind(projectId, name).first<{ tags: string }>();
   return parseJson<string[]>(r?.tags, []);
 }
 
@@ -133,36 +133,36 @@ function toRecord(r: Row, labels: string[], tags: string[], latest: number | nul
   };
 }
 
-async function loadVersion(env: Env, name: string, version: number): Promise<PromptRecord> {
-  const row = await env.DB.prepare("SELECT * FROM prompts WHERE name = ? AND version = ?").bind(name, version).first<Row>();
+async function loadVersion(env: Env, projectId: string, name: string, version: number): Promise<PromptRecord> {
+  const row = await env.DB.prepare("SELECT * FROM prompts WHERE project_id = ? AND name = ? AND version = ?").bind(projectId, name, version).first<Row>();
   if (!row) throw new PromptNotFound(`prompt "${name}" version ${version} not found`);
-  const [labels, tags, latest] = await Promise.all([labelsByVersion(env, name), tagsFor(env, name), latestVersion(env, name)]);
+  const [labels, tags, latest] = await Promise.all([labelsByVersion(env, projectId, name), tagsFor(env, projectId, name), latestVersion(env, projectId, name)]);
   return toRecord(row, labels.get(version) ?? [], tags, latest);
 }
 
 /** Version a label points at (`latest` = highest version). */
-async function versionForLabel(env: Env, name: string, label: string): Promise<number> {
+async function versionForLabel(env: Env, projectId: string, name: string, label: string): Promise<number> {
   if (label === LATEST) {
-    const v = await latestVersion(env, name);
+    const v = await latestVersion(env, projectId, name);
     if (v === null) throw new PromptNotFound(`prompt "${name}" not found`);
     return v;
   }
-  const r = await env.DB.prepare("SELECT version FROM prompt_labels WHERE name = ? AND label = ?").bind(name, label)
+  const r = await env.DB.prepare("SELECT version FROM prompt_labels WHERE project_id = ? AND name = ? AND label = ?").bind(projectId, name, label)
     .first<{ version: number }>();
   if (!r) throw new PromptNotFound(`prompt "${name}" has no version labeled "${label}"`);
   return Number(r.version);
 }
 
-async function setLabels(env: Env, name: string, version: number, labels: string[], ts: string) {
+async function setLabels(env: Env, projectId: string, name: string, version: number, labels: string[], ts: string) {
   for (const label of labels) {
     await env.DB.prepare(
-      `INSERT INTO prompt_labels (name, label, version, updated_at) VALUES (?, ?, ?, ?)
-       ON CONFLICT (name, label) DO UPDATE SET version = excluded.version, updated_at = excluded.updated_at`,
-    ).bind(name, label, version, ts).run();
+      `INSERT INTO prompt_labels (project_id, name, label, version, updated_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (project_id, name, label) DO UPDATE SET version = excluded.version, updated_at = excluded.updated_at`,
+    ).bind(projectId, name, label, version, ts).run();
   }
 }
 
-export async function createPrompt(env: Env, input: CreatePromptInput): Promise<PromptRecord> {
+export async function createPrompt(env: Env, projectId: string, input: CreatePromptInput): Promise<PromptRecord> {
   const name = typeof input.name === "string" ? input.name.trim() : "";
   if (!name || name.length > MAX_NAME) throw new ValidationError(`name is required (at most ${MAX_NAME} characters)`);
   if (input.type !== undefined && input.type !== "text" && input.type !== "chat") {
@@ -178,7 +178,7 @@ export async function createPrompt(env: Env, input: CreatePromptInput): Promise<
     tags = [...new Set(input.tags)];
   }
 
-  const existing = await env.DB.prepare("SELECT type FROM prompts WHERE name = ? LIMIT 1").bind(name).first<{ type: string }>();
+  const existing = await env.DB.prepare("SELECT type FROM prompts WHERE project_id = ? AND name = ? LIMIT 1").bind(projectId, name).first<{ type: string }>();
   if (existing && existing.type !== type) {
     throw new ValidationError(`prompt "${name}" is a ${existing.type} prompt; the type cannot change between versions`);
   }
@@ -187,52 +187,54 @@ export async function createPrompt(env: Env, input: CreatePromptInput): Promise<
   const id = crypto.randomUUID();
   // Version allocation and insert in one statement; UNIQUE (name, version) guards concurrent creates.
   await env.DB.prepare(
-    `INSERT INTO prompts (id, name, version, type, prompt, config, commit_message, created_by, created_at, updated_at)
-     SELECT ?, ?, COALESCE(MAX(version), 0) + 1, ?, ?, ?, ?, ?, ?, ? FROM prompts WHERE name = ?`,
+    `INSERT INTO prompts (id, project_id, name, version, type, prompt, config, commit_message, created_by, created_at, updated_at)
+     SELECT ?, ?, ?, COALESCE(MAX(version), 0) + 1, ?, ?, ?, ?, ?, ?, ? FROM prompts WHERE project_id = ? AND name = ?`,
   ).bind(
-    id, name, type, JSON.stringify(prompt), JSON.stringify(input.config ?? {}),
-    input.commitMessage ?? null, input.createdBy ?? null, ts, ts, name,
+    id, projectId, name, type, JSON.stringify(prompt), JSON.stringify(input.config ?? {}),
+    input.commitMessage ?? null, input.createdBy ?? null, ts, ts, projectId, name,
   ).run();
   const row = await env.DB.prepare("SELECT version FROM prompts WHERE id = ?").bind(id).first<{ version: number }>();
   const version = Number(row!.version);
-  await setLabels(env, name, version, labels, ts);
+  await setLabels(env, projectId, name, version, labels, ts);
   if (tags !== null) {
-    await env.DB.prepare("INSERT INTO prompt_tags (name, tags) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET tags = excluded.tags")
-      .bind(name, JSON.stringify(tags)).run();
+    await env.DB.prepare("INSERT INTO prompt_tags (project_id, name, tags) VALUES (?, ?, ?) ON CONFLICT (project_id, name) DO UPDATE SET tags = excluded.tags")
+      .bind(projectId, name, JSON.stringify(tags)).run();
   }
-  return loadVersion(env, name, version);
+  return loadVersion(env, projectId, name, version);
 }
 
 export async function updatePromptLabels(
   env: Env,
+  projectId: string,
   name: string,
   version: number,
   body: { newLabels?: unknown; removeLabels?: unknown },
 ): Promise<PromptRecord> {
   const add = checkLabels(body.newLabels, "newLabels");
   const remove = checkLabels(body.removeLabels, "removeLabels");
-  await loadVersion(env, name, version); // 404 if missing
+  await loadVersion(env, projectId, name, version); // 404 if missing
   const ts = nowIso();
-  await setLabels(env, name, version, add, ts);
+  await setLabels(env, projectId, name, version, add, ts);
   for (const label of remove) {
-    await env.DB.prepare("DELETE FROM prompt_labels WHERE name = ? AND label = ? AND version = ?").bind(name, label, version).run();
+    await env.DB.prepare("DELETE FROM prompt_labels WHERE project_id = ? AND name = ? AND label = ? AND version = ?").bind(projectId, name, label, version).run();
   }
-  await env.DB.prepare("UPDATE prompts SET updated_at = ? WHERE name = ? AND version = ?").bind(ts, name, version).run();
-  return loadVersion(env, name, version);
+  await env.DB.prepare("UPDATE prompts SET updated_at = ? WHERE project_id = ? AND name = ? AND version = ?").bind(ts, projectId, name, version).run();
+  return loadVersion(env, projectId, name, version);
 }
 
 export async function getPrompt(
   env: Env,
+  projectId: string,
   name: string,
   opts: { version?: number; label?: string; resolve?: boolean } = {},
 ): Promise<PromptRecord> {
   if (opts.version !== undefined && opts.label !== undefined) {
     throw new ValidationError("pass either version or label, not both");
   }
-  const version = opts.version ?? (await versionForLabel(env, name, opts.label ?? PRODUCTION));
-  const record = await loadVersion(env, name, version);
+  const version = opts.version ?? (await versionForLabel(env, projectId, name, opts.label ?? PRODUCTION));
+  const record = await loadVersion(env, projectId, name, version);
   if (opts.resolve === false || !hasReferences(record.prompt)) return record;
-  return resolvePrompt(env, record);
+  return resolvePrompt(env, projectId, record);
 }
 
 function hasReferences(p: string | ChatMessage[]): boolean {
@@ -257,7 +259,7 @@ function parseReference(spec: string): { name: string; version?: number; label?:
 }
 
 /** Replace prompt references with the referenced text prompts, recursively. */
-async function resolvePrompt(env: Env, record: PromptRecord): Promise<PromptRecord> {
+async function resolvePrompt(env: Env, projectId: string, record: PromptRecord): Promise<PromptRecord> {
   const deps: ResolutionGraph["dependencies"] = [];
   const expand = async (text: string, parent: { name: string; version: number }, stack: string[]): Promise<string> => {
     const matches = [...text.matchAll(REFERENCE)];
@@ -267,7 +269,7 @@ async function resolvePrompt(env: Env, record: PromptRecord): Promise<PromptReco
     let last = 0;
     for (const m of matches) {
       const ref = parseReference(m[1]!);
-      const child = await getPrompt(env, ref.name, {
+      const child = await getPrompt(env, projectId, ref.name, {
         ...(ref.version !== undefined ? { version: ref.version } : { label: ref.label ?? PRODUCTION }),
         resolve: false,
       });
@@ -290,10 +292,10 @@ async function resolvePrompt(env: Env, record: PromptRecord): Promise<PromptReco
 }
 
 /** Expand prompt references inside free text (used by the playground before a run). */
-export async function resolveReferences(env: Env, text: string): Promise<string> {
+export async function resolveReferences(env: Env, projectId: string, text: string): Promise<string> {
   if (!text.includes("@@@langfusePrompt:")) return text;
   const inline = { name: "(inline)", version: 0, prompt: text } as PromptRecord;
-  return (await resolvePrompt(env, inline)).prompt as string;
+  return (await resolvePrompt(env, projectId, inline)).prompt as string;
 }
 
 export interface PromptMeta {
@@ -308,22 +310,23 @@ export interface PromptMeta {
 
 export async function listPrompts(
   env: Env,
+  projectId: string,
   q: { name?: string; label?: string; tag?: string; page?: number; limit?: number },
 ): Promise<{ data: PromptMeta[]; meta: { page: number; limit: number; totalItems: number; totalPages: number } }> {
   const page = Math.max(1, q.page ?? 1);
   const limit = Math.min(100, Math.max(1, q.limit ?? 10));
-  const clauses: string[] = [];
-  const params: unknown[] = [];
+  const clauses: string[] = ["p.project_id = ?"];
+  const params: unknown[] = [projectId];
   if (q.name) { clauses.push("p.name = ?"); params.push(q.name); }
   if (q.tag) {
-    clauses.push("EXISTS (SELECT 1 FROM prompt_tags t, json_each(t.tags) WHERE t.name = p.name AND json_each.value = ?)");
+    clauses.push("EXISTS (SELECT 1 FROM prompt_tags t, json_each(t.tags) WHERE t.project_id = p.project_id AND t.name = p.name AND json_each.value = ?)");
     params.push(q.tag);
   }
   if (q.label && q.label !== LATEST) {
-    clauses.push("EXISTS (SELECT 1 FROM prompt_labels l WHERE l.name = p.name AND l.label = ?)");
+    clauses.push("EXISTS (SELECT 1 FROM prompt_labels l WHERE l.project_id = p.project_id AND l.name = p.name AND l.label = ?)");
     params.push(q.label);
   }
-  const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+  const where = `WHERE ${clauses.join(" AND ")}`;
   const total = await env.DB.prepare(`SELECT COUNT(DISTINCT p.name) AS n FROM prompts p ${where}`).bind(...params).first<{ n: number }>();
   const { results } = await env.DB.prepare(
     `SELECT p.name, MAX(p.updated_at) AS last_updated FROM prompts p ${where}
@@ -332,16 +335,16 @@ export async function listPrompts(
 
   const data: PromptMeta[] = [];
   for (const r of results) {
-    const versions = await env.DB.prepare("SELECT version, type, config FROM prompts WHERE name = ? ORDER BY version ASC")
-      .bind(r.name).all<{ version: number; type: string; config: string }>();
-    const labelMap = await labelsByVersion(env, r.name);
+    const versions = await env.DB.prepare("SELECT version, type, config FROM prompts WHERE project_id = ? AND name = ? ORDER BY version ASC")
+      .bind(projectId, r.name).all<{ version: number; type: string; config: string }>();
+    const labelMap = await labelsByVersion(env, projectId, r.name);
     const last = versions.results[versions.results.length - 1]!;
     data.push({
       name: r.name,
       type: last.type as PromptType,
       versions: versions.results.map((v) => Number(v.version)),
       labels: [...new Set([...[...labelMap.values()].flat(), LATEST])].sort(),
-      tags: await tagsFor(env, r.name),
+      tags: await tagsFor(env, projectId, r.name),
       lastUpdatedAt: r.last_updated,
       lastConfig: parseJson<unknown>(last.config, {}),
     });
@@ -351,32 +354,32 @@ export async function listPrompts(
 }
 
 /** Delete versions: one version, every version carrying a label, or the whole prompt. Returns the count. */
-export async function deletePrompt(env: Env, name: string, opts: { version?: number; label?: string }): Promise<number> {
+export async function deletePrompt(env: Env, projectId: string, name: string, opts: { version?: number; label?: string }): Promise<number> {
   let versions: number[];
   if (opts.version !== undefined) versions = [opts.version];
-  else if (opts.label !== undefined) versions = [await versionForLabel(env, name, opts.label)];
+  else if (opts.label !== undefined) versions = [await versionForLabel(env, projectId, name, opts.label)];
   else {
-    const { results } = await env.DB.prepare("SELECT version FROM prompts WHERE name = ?").bind(name).all<{ version: number }>();
+    const { results } = await env.DB.prepare("SELECT version FROM prompts WHERE project_id = ? AND name = ?").bind(projectId, name).all<{ version: number }>();
     versions = results.map((r) => Number(r.version));
   }
   let deleted = 0;
   for (const v of versions) {
-    const r = await env.DB.prepare("DELETE FROM prompts WHERE name = ? AND version = ?").bind(name, v).run();
+    const r = await env.DB.prepare("DELETE FROM prompts WHERE project_id = ? AND name = ? AND version = ?").bind(projectId, name, v).run();
     deleted += Number(r.meta?.changes ?? 0);
-    await env.DB.prepare("DELETE FROM prompt_labels WHERE name = ? AND version = ?").bind(name, v).run();
+    await env.DB.prepare("DELETE FROM prompt_labels WHERE project_id = ? AND name = ? AND version = ?").bind(projectId, name, v).run();
   }
   if (deleted === 0) throw new PromptNotFound(`prompt "${name}" not found`);
-  if ((await latestVersion(env, name)) === null) {
-    await env.DB.prepare("DELETE FROM prompt_tags WHERE name = ?").bind(name).run();
+  if ((await latestVersion(env, projectId, name)) === null) {
+    await env.DB.prepare("DELETE FROM prompt_tags WHERE project_id = ? AND name = ?").bind(projectId, name).run();
   }
   return deleted;
 }
 
 /** All versions of a prompt, newest first, with labels (for the dashboard). */
-export async function listVersions(env: Env, name: string): Promise<PromptRecord[]> {
-  const { results } = await env.DB.prepare("SELECT * FROM prompts WHERE name = ? ORDER BY version DESC").bind(name).all<Row>();
+export async function listVersions(env: Env, projectId: string, name: string): Promise<PromptRecord[]> {
+  const { results } = await env.DB.prepare("SELECT * FROM prompts WHERE project_id = ? AND name = ? ORDER BY version DESC").bind(projectId, name).all<Row>();
   if (results.length === 0) throw new PromptNotFound(`prompt "${name}" not found`);
-  const [labels, tags] = await Promise.all([labelsByVersion(env, name), tagsFor(env, name)]);
+  const [labels, tags] = await Promise.all([labelsByVersion(env, projectId, name), tagsFor(env, projectId, name)]);
   const latest = Number(results[0]!.version);
   return results.map((r) => toRecord(r, labels.get(Number(r.version)) ?? [], tags, latest));
 }
@@ -401,15 +404,15 @@ const median = (xs: number[]): number | null => {
 };
 
 /** Per-version usage of a prompt, from observations linked by prompt name + version. */
-export async function promptMetrics(env: Env, name: string): Promise<VersionMetrics[]> {
+export async function promptMetrics(env: Env, projectId: string, name: string): Promise<VersionMetrics[]> {
   const { results } = await env.DB.prepare(
     `SELECT id, prompt_version, start_time, end_time, tokens_in, tokens_out, cost_usd
-     FROM observations WHERE prompt_name = ? AND prompt_version IS NOT NULL`,
-  ).bind(name).all<Row>();
+     FROM observations WHERE project_id = ? AND prompt_name = ? AND prompt_version IS NOT NULL`,
+  ).bind(projectId, name).all<Row>();
   const { results: scoreRows } = await env.DB.prepare(
     `SELECT o.prompt_version, s.name, s.value FROM scores s JOIN observations o ON o.id = s.observation_id
-     WHERE o.prompt_name = ? AND s.data_type IN ('NUMERIC', 'BOOLEAN') AND s.value IS NOT NULL`,
-  ).bind(name).all<Row>();
+     WHERE o.project_id = ? AND o.prompt_name = ? AND s.data_type IN ('NUMERIC', 'BOOLEAN') AND s.value IS NOT NULL`,
+  ).bind(projectId, name).all<Row>();
 
   const byVersion = new Map<number, Row[]>();
   for (const r of results) byVersion.set(Number(r.prompt_version), [...(byVersion.get(Number(r.prompt_version)) ?? []), r]);
@@ -442,36 +445,36 @@ export async function promptMetrics(env: Env, name: string): Promise<VersionMetr
 
 export class LabelProtected extends Error {}
 
-export async function listProtectedLabels(env: Env): Promise<string[]> {
-  const { results } = await env.DB.prepare("SELECT label FROM prompt_protected_labels ORDER BY label").all<{ label: string }>();
+export async function listProtectedLabels(env: Env, projectId: string): Promise<string[]> {
+  const { results } = await env.DB.prepare("SELECT label FROM prompt_protected_labels WHERE project_id = ? ORDER BY label").bind(projectId).all<{ label: string }>();
   return results.map((r) => r.label);
 }
 
-export async function protectLabel(env: Env, label: string): Promise<void> {
+export async function protectLabel(env: Env, projectId: string, label: string): Promise<void> {
   const [l] = checkLabels([label], "label");
   if (!l) throw new ValidationError("label is required");
   if (l === LATEST) throw new ValidationError('"latest" is set automatically and cannot be protected');
-  await env.DB.prepare("INSERT OR IGNORE INTO prompt_protected_labels (label) VALUES (?)").bind(l).run();
+  await env.DB.prepare("INSERT OR IGNORE INTO prompt_protected_labels (project_id, label) VALUES (?, ?)").bind(projectId, l).run();
 }
 
-export async function unprotectLabel(env: Env, label: string): Promise<void> {
-  await env.DB.prepare("DELETE FROM prompt_protected_labels WHERE label = ?").bind(label).run();
+export async function unprotectLabel(env: Env, projectId: string, label: string): Promise<void> {
+  await env.DB.prepare("DELETE FROM prompt_protected_labels WHERE project_id = ? AND label = ?").bind(projectId, label).run();
 }
 
 /** Throw unless the caller is an admin or none of `labels` is protected. */
-export async function assertLabelsChangeable(env: Env, labels: Iterable<string>, admin: boolean): Promise<void> {
+export async function assertLabelsChangeable(env: Env, projectId: string, labels: Iterable<string>, admin: boolean): Promise<void> {
   if (admin) return;
   const wanted = new Set(labels);
   if (wanted.size === 0) return;
-  const hit = (await listProtectedLabels(env)).filter((l) => wanted.has(l));
+  const hit = (await listProtectedLabels(env, projectId)).filter((l) => wanted.has(l));
   if (hit.length) {
     throw new LabelProtected(`label${hit.length > 1 ? "s" : ""} ${hit.map((l) => `"${l}"`).join(", ")} protected: only an admin token may change ${hit.length > 1 ? "them" : "it"}`);
   }
 }
 
 /** Labels carried by the versions a delete would remove. */
-export async function labelsOfVersions(env: Env, name: string, opts: { version?: number; label?: string }): Promise<string[]> {
-  const map = await labelsByVersion(env, name);
+export async function labelsOfVersions(env: Env, projectId: string, name: string, opts: { version?: number; label?: string }): Promise<string[]> {
+  const map = await labelsByVersion(env, projectId, name);
   if (opts.label !== undefined) return map.size ? [opts.label] : [];
   if (opts.version !== undefined) return map.get(opts.version) ?? [];
   return [...map.values()].flat();
@@ -594,6 +597,7 @@ function matchCondition(v: V3Version, c: V3Condition): boolean {
  */
 export async function listPromptsV3(
   env: Env,
+  projectId: string,
   q: { name?: string; label?: string; tag?: string; version?: number; fromUpdatedAt?: string; toUpdatedAt?: string; filter?: string; cursor?: string; limit?: number },
 ): Promise<{ data: PromptMetaV3[]; meta: { limit: number; cursor?: string } }> {
   const limit = Math.min(100, Math.max(1, q.limit ?? 10));
@@ -623,9 +627,9 @@ export async function listPromptsV3(
   }
 
   const [rows, labelRows, tagRows] = await Promise.all([
-    env.DB.prepare("SELECT id, name, version, type, config, created_at, updated_at FROM prompts").all<Row>(),
-    env.DB.prepare("SELECT name, label, version FROM prompt_labels").all<{ name: string; label: string; version: number }>(),
-    env.DB.prepare("SELECT name, tags FROM prompt_tags").all<{ name: string; tags: string }>(),
+    env.DB.prepare("SELECT id, name, version, type, config, created_at, updated_at FROM prompts WHERE project_id = ?").bind(projectId).all<Row>(),
+    env.DB.prepare("SELECT name, label, version FROM prompt_labels WHERE project_id = ?").bind(projectId).all<{ name: string; label: string; version: number }>(),
+    env.DB.prepare("SELECT name, tags FROM prompt_tags WHERE project_id = ?").bind(projectId).all<{ name: string; tags: string }>(),
   ]);
   const labels = new Map<string, string[]>();
   for (const l of labelRows.results) {
