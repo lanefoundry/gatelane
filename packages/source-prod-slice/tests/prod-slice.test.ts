@@ -105,10 +105,13 @@ function makeVerdicts(
   scoreOffset: Record<string, number> = {},
 ): Array<{ candidate_ref: string; judge_ref: string; item_id: string; outcome: 'pass' | 'fail'; score: number; cost_usd: number; latency_ms: number }> {
   const verdicts = [];
-  for (const judge of judges) {
+  for (const [j, judge] of judges.entries()) {
     for (const candidate of candidates) {
-      for (const item of items) {
-        const baseScore = 0.7 + (Math.random() * 0.3);
+      for (const [i, item] of items.entries()) {
+        // Deterministic base in [0.6, 0.85], shared by every candidate for the same
+        // judge and item, so a larger offset scores higher on every item (the test
+        // used Math.random() per candidate, which made the ranking flaky).
+        const baseScore = 0.6 + ((i * 7 + j * 3) % 11) * 0.025;
         const offset = scoreOffset[candidate] ?? 0;
         const score = Math.max(0, Math.min(1, baseScore + offset));
         verdicts.push({
