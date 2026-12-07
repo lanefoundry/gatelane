@@ -41,7 +41,7 @@ export function Layout({ children, current }: { children: ReactNode; current: st
         <div style={{ padding: "0 20px 24px", fontSize: 18, fontWeight: 700, letterSpacing: -0.5 }}>
           gatelane
         </div>
-        <ScopeSwitcher />
+        <ScopeSwitcher current={current} />
         {NAV_ITEMS.map((item) => (
           <a
             key={item.href}
@@ -121,8 +121,10 @@ const labelStyle = { display: "block", fontSize: 11, color: "#9ca3af", marginBot
 /**
  * Project and environment for every page. The admin token can switch projects;
  * a project API key is fixed to its own project (shown, not switchable).
+ * Switching project from a detail page (e.g. #trace/<id>) goes to that section's
+ * list page (`current`), because the record usually does not exist in the new project.
  */
-function ScopeSwitcher() {
+function ScopeSwitcher({ current: section }: { current: string }) {
   const queryClient = useQueryClient();
   const [project, setProj] = useState(getProject());
   const [environment, setEnv] = useState(getEnvironment());
@@ -136,6 +138,8 @@ function ScopeSwitcher() {
     setProj(id);
     setEnvironment("");
     setEnv("");
+    const path = window.location.hash.split("?", 1)[0];
+    if (path && path !== section) window.location.hash = section;
     refresh();
   };
   const pickEnv = (env: string) => {

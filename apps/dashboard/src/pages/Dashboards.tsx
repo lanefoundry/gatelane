@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Layout } from "../components/Layout";
 import { DataTable } from "../components/DataTable";
 import { LineChart, OTHER_COLOR, SERIES_COLORS, type Series } from "../components/LineChart";
-import { PageState, buttonStyle, card, fmtMs, fmtTime, fmtUsd, inputStyle, sectionTitle } from "../components/format";
+import { PageState, buttonStyle, card, fmtMs, fmtTime, fmtUsd, inputStyle, metricLabel, sectionTitle } from "../components/format";
 import {
   createDashboard, deleteDashboard, getDashboard, getDashboards, runMetricsQuery, updateDashboard,
   type Dashboard, type MetricsQuery, type MetricsV2Row, type MetricsView, type Widget,
@@ -170,7 +170,7 @@ export function WidgetView({ widget, range }: { widget: Widget; range: { fromTim
       <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 8 }}>{widget.title}</div>
       <DataTable<MetricsV2Row>
         columns={cols.map((c) => ({
-          key: c, label: c,
+          key: c, label: c === "time_dimension" || !(widget.query.dimensions ?? []).some((d) => d.field === c) ? metricLabel(c) : c,
           render: (r: MetricsV2Row) => (c === "time_dimension" ? fmtTime(String(r[c])) : c.includes("_") && !(widget.query.dimensions ?? []).some((d) => d.field === c) ? fmtMeasure(c.split("_").slice(1).join("_"), r[c]) : dimLabel(r[c])),
         }))}
         rows={rows}

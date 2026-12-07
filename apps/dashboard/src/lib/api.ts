@@ -43,9 +43,17 @@ function authHeaders(extra: Record<string, string> = {}): Record<string, string>
   };
 }
 
+/** A non-2xx API response; `status` lets pages tell "not found" from other failures. */
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
 async function fetchJson<T>(path: string): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, { headers: authHeaders() });
-  if (!res.ok) throw new Error(`API error: ${res.status} ${res.statusText}`);
+  if (!res.ok) throw new ApiError(res.status, `API error: ${res.status} ${res.statusText}`.trim());
   return res.json() as Promise<T>;
 }
 
@@ -356,7 +364,7 @@ export const runEvaluatorNow = (id: string, since?: string) =>
   sendJson<{ scored: number; skipped: number; failed: number }>("POST", `/v1/evaluators/${encodeURIComponent(id)}/run`, since ? { since } : {});
 export const getEvaluatorJobs = (id: string) => fetchJson<{ jobs: EvaluatorJob[] }>(`/v1/evaluators/${encodeURIComponent(id)}/jobs`);
 
-export interface ModelPrice { id: string; modelPattern: string; inputPerMillion: number; outputPerMillion: number; cacheReadPerMillion: number | null; cacheWritePerMillion: number | null; startDate: string | null; [k: string]: unknown }
+export interface ModelPrice { id: string; modelPattern: string; shared?: boolean; inputPerMillion: number; outputPerMillion: number; cacheReadPerMillion: number | null; cacheWritePerMillion: number | null; startDate: string | null; [k: string]: unknown }
 export const getModelPrices = () => fetchJson<{ prices: ModelPrice[] }>("/v1/model-prices");
 export const createModelPrice = (body: { modelPattern: string; inputPerMillion: number; outputPerMillion: number; cacheReadPerMillion?: number; cacheWritePerMillion?: number; startDate?: string }) =>
   sendJson<{ id: string }>("POST", "/v1/model-prices", body);

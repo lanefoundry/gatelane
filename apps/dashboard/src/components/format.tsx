@@ -41,10 +41,46 @@ export function fmtMs(ms: number | null | undefined): string {
   return `${(ms / 1000).toFixed(2)}s`;
 }
 
+/** The one cost formatter: sub-cent values keep 5 decimals so they never read as $0.00. */
 export function fmtUsd(v: number | null | undefined): string {
-  if (v === null || v === undefined || v === 0) return "-";
+  if (v === null || v === undefined || !Number.isFinite(v) || v === 0) return "-";
+  if (v > 0 && v < 0.000005) return "<$0.00001";
   if (v < 0.01) return `$${v.toFixed(5)}`;
   return `$${v.toFixed(4)}`;
+}
+
+/**
+ * Trace latency, defined like the API's trace list `latencyMs`:
+ * latest observation end minus earliest observation start; null when nothing has ended.
+ */
+export function traceLatencyMs(obs: ReadonlyArray<{ startTime: string; endTime: string | null }>): number | null {
+  let start = Infinity;
+  let end = -Infinity;
+  for (const o of obs) {
+    const s = Date.parse(o.startTime);
+    if (s < start) start = s;
+    if (o.endTime) {
+      const e = Date.parse(o.endTime);
+      if (e > end) end = e;
+    }
+  }
+  return Number.isFinite(start) && Number.isFinite(end) ? end - start : null;
+}
+
+/** Column header for a metrics query result key such as `count_count` or `p95_latency`. */
+export function metricLabel(key: string): string {
+  if (key === "time_dimension") return "Time";
+  const i = key.indexOf("_");
+  if (i < 0) return key;
+  const agg = key.slice(0, i);
+  const words = key.slice(i + 1).replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase();
+  if (agg === "count") return words === "count" ? "Count" : `Count of ${words}`;
+  return `${agg.charAt(0).toUpperCase()}${agg.slice(1)} ${words}`;
+}
+
+/** Error text without a doubled "Error:" prefix. */
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 export function fmtInt(v: number | null | undefined): string {
@@ -131,7 +167,7 @@ export function Pill({ children, tone = "gray" }: { children: ReactNode; tone?: 
 export function PageState({ isLoading, error }: { isLoading: boolean; error: unknown }) {
   if (isLoading) return <p style={{ color: "#6b7280" }}>Loading...</p>;
   if (error) {
-    const msg = String(error);
+    const msg = errorMessage(error);
     return (
       <p style={{ color: "#dc2626" }}>
         Error: {msg}

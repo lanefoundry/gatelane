@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Layout } from "../components/Layout";
 import { DataTable } from "../components/DataTable";
-import { PageState, buttonStyle, inputStyle } from "../components/format";
+import { PageState, Pill, buttonStyle, inputStyle } from "../components/format";
 import { createModelPrice, deleteModelPrice, getModelPrices, type ModelPrice } from "../lib/api";
 
 export function ModelPricesPage() {
@@ -45,13 +45,13 @@ export function ModelPricesPage() {
       {data && (
         <DataTable<ModelPrice>
           columns={[
-            { key: "modelPattern", label: "Model regex", render: (r) => <code>{r.modelPattern}</code> },
+            { key: "modelPattern", label: "Model regex", render: (r) => <><code>{r.modelPattern}</code>{r.shared && <> <Pill>shared</Pill></>}</> },
             { key: "inputPerMillion", label: "Input $/1M" },
             { key: "outputPerMillion", label: "Output $/1M" },
             { key: "cacheReadPerMillion", label: "Cache read $/1M", render: (r) => r.cacheReadPerMillion ?? "= input" },
             { key: "cacheWritePerMillion", label: "Cache write $/1M", render: (r) => r.cacheWritePerMillion ?? "= input" },
             { key: "startDate", label: "From", render: (r) => r.startDate?.slice(0, 10) ?? "always" },
-            { key: "id", label: "", render: (r) => <button type="button" style={{ ...inputStyle, cursor: "pointer", padding: "2px 8px" }} onClick={() => remove.mutate(r.id)}>Delete</button> },
+            { key: "id", label: "", render: (r) => r.shared ? <span title="Shared by every project; it cannot be deleted from a project" style={{ color: "#9ca3af", fontSize: 12 }}>global</span> : <button type="button" style={{ ...inputStyle, cursor: "pointer", padding: "2px 8px" }} onClick={() => remove.mutate(r.id)}>Delete</button> },
           ]}
           rows={data.prices}
           emptyMessage="No custom prices — the built-in table is used."

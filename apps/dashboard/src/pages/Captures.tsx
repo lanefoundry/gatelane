@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Layout } from "../components/Layout";
 import { DataTable } from "../components/DataTable";
+import { fmtUsd } from "../components/format";
 import { getCaptures } from "../lib/api";
 
 export function CapturesPage() {
@@ -22,7 +23,7 @@ export function CapturesPage() {
             { key: "provider", label: "Provider" },
             { key: "costCents", label: "Cost", render: (r) => {
               const cents = Number(r.costCents ?? 0);
-              return cents > 0 ? `$${(cents / 100).toFixed(4)}` : "-";
+              return cents > 0 ? fmtUsd(cents / 100) : "-";
             }},
             { key: "latencyMs", label: "Latency", render: (r) => {
               const ms = Number(r.latencyMs ?? 0);
