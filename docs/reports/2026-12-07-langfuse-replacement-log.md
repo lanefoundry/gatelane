@@ -33,7 +33,7 @@
   - **出錯一次**：第一次用了 zsh 不支援的 `${!var}`，三個 secret 被設成空字串（wrangler 仍回 Success），約一分鐘內發現並重設，已確認值非空。已記在 memory 避免再犯。
   - 實測：正式站送一則對話，trace（blog-rag）有 output、5 spans、3 scores，`environment=production`。
 
-## 4. daodao（尚未動）
+## 4. daodao（已接上 dev，見第 8 節）
 
 - 程式碼沒有接 Langfuse；AI 呼叫集中在 `daodao-ai-backend`（Python）。
 - 適合接入點：`src/services/llm/logging_client.py` 的 `_write_log`（已記錄模型、token、成本、延遲）。
@@ -127,4 +127,18 @@ nobodyclimb 的 judge 結果只寫在 span output，沒有送成 Langfuse score�
 ### nobodyclimb 正式站（PR #456 merge to prod，已部署）
 
 在正式站註冊測試帳號 `gatelane-smoke@example.com` 問一題，trace `environment=production`，有回答、`latency_ms`、各步驟 span、judge 與每次模型呼叫的成本。正式站跑的是較舊的 pipeline 模式：其模型呼叫（generation）延遲顯示 0ms（外層 span 有實際時間），待修。App 的 EAS 建置失敗是既有問題（CI 沒有 `EXPO_TOKEN`），與本次無關。
+
+### quidproquo（PR #271，已合併、正式站已驗證）
+
+- 呼叫模型的步驟（writer、critic）改送 generation，帶模型與 token，gatelane 算出成本。planner 步驟沒有記 token，仍是 span。
+- 訪客不再記 IP：`userId` 不設、`metadata.request_user` 改為 `visitor`（admin 仍是 `owner`）；以對話 thread 當 `sessionId`。限流仍用 IP。
+- preview 與正式站各問一題：Writer、Critic 為 generation 並有成本（正式站約 $0.0009、$0.0012），無 IP，有 session 與回答。
+
+### daodao（PR #371，已合併到 dev、已部署 dev）
+
+- gatelane 新增專案 `daodao` 與 key；`daodao-ai-backend` repo secrets 設 `GATELANE_HOST`／`GATELANE_PUBLIC_KEY`／`GATELANE_SECRET_KEY`，CD 注入 `.env`。
+- `LoggingLLMClient` 每次呼叫背景送 trace＋generation：context、user_id、模型、token、成本、起訖時間、成功或錯誤（只送例外型別）。
+- **預設不送 prompt／回答原文**，與 AIQueryLog 只記字數一致；`GATELANE_CAPTURE_CONTENT=true` 才送。
+- 驗證：本分支程式送 smoke trace 讀回正確（`environment=smoke`）；dev 容器已用新版重建。dev 的 AI 端點需登入，尚無真實 trace，待自然流量或每日 insight 排程（01:00 UTC）。
+- **尚未上正式站**：需 dev → main。
 
