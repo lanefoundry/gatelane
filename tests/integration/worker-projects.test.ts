@@ -14,7 +14,7 @@ let env: Record<string, unknown>;
 beforeEach(() => {
   env = {
     DB: createD1(MIGRATIONS), CAPTURES: { put: async () => undefined }, GATELANE_KV: {},
-    GATELANE_CAPTURE_TOKEN: CAPTURE, GATELANE_ADMIN_TOKEN: ADMIN,
+    GATELANE_CAPTURE_TOKEN: CAPTURE, GATELANE_ADMIN_TOKEN: ADMIN, GATELANE_JUDGE_PROVIDER: "mock",
   };
 });
 

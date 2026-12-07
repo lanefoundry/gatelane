@@ -252,6 +252,20 @@ stamps it into every `package.json` and into the Python `pyproject.toml`.
   generation is re-priced when a later event brings its model or usage.
 - Worker: deleting a prompt version through another label, or `latest`, no
   longer bypasses a protected label on that version.
+- Worker: ingested timestamps with a UTC offset (e.g. `+08:00`) are stored as
+  UTC, so time filters, ordering and metrics windows find them; `since` and
+  `until` query values are normalised the same way. Unparsable timestamps are
+  refused per event.
+- Worker: metrics queries refuse a time range over 10,000 buckets (a 10-year
+  range by minute used to exhaust the Worker), and filter operators and values
+  are validated up front, so a dashboard or alert with an invalid filter is
+  rejected instead of saved and never evaluated.
+- Worker: adding several items to an annotation queue is all or nothing.
+- Worker: a score with a `configId` and no `dataType` takes the config's type,
+  as in Langfuse.
+- Worker: online evaluators no longer fall back to a mock judge when
+  `GATELANE_JUDGE_PROVIDER` is unset: a run returns 400 "no judge configured"
+  and the cron skips evaluators.
 - Worker: evaluator filters are validated (`tags` must be a list of strings,
   other fields strings, no unknown keys); filters saved earlier are read
   leniently. Dashboard: a page that fails to render no longer blanks the

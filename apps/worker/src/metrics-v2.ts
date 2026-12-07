@@ -216,6 +216,13 @@ export function parseQuery(raw: unknown, requireTime = true): MetricsQuery {
       throw new ValidationError(`unknown filter column "${f.column}" for view ${view}`);
     }
     if ((f.type === "stringObject" || f.type === "numberObject") && typeof f.key !== "string") throw new ValidationError(`${f.type} filters need a key`);
+    // Check operator and value now, not per row: a filter that only fails when rows exist
+    // would let a dashboard or alert be saved and then never evaluate.
+    const ops = FILTER_OPERATORS[f.type];
+    if (!ops) throw new ValidationError(`unsupported filter type "${f.type}" (${Object.keys(FILTER_OPERATORS).join(", ")})`);
+    if (!ops.includes(f.operator)) throw new ValidationError(`unsupported ${f.type} operator "${f.operator}" (${ops.join(", ")})`);
+    if (f.type === "datetime" && Number.isNaN(Date.parse(String(f.value)))) throw new ValidationError("datetime filter needs an ISO value");
+    if ((f.type === "number" || f.type === "numberObject") && !Number.isFinite(Number(f.value))) throw new ValidationError(`${f.type} filter needs a numeric value`);
   }
   const td = raw.timeDimension;
   if (td !== undefined && td !== null && (!isObj(td) || !GRANULARITIES.includes(td.granularity as Granularity))) {
@@ -226,6 +233,12 @@ export function parseQuery(raw: unknown, requireTime = true): MetricsQuery {
   if (requireTime) {
     if (Number.isNaN(Date.parse(from)) || Number.isNaN(Date.parse(to))) throw new ValidationError("fromTimestamp and toTimestamp must be ISO datetimes");
     if (Date.parse(to) <= Date.parse(from)) throw new ValidationError("toTimestamp must be after fromTimestamp");
+    if (isObj(td)) {
+      const g = resolveGranularity(td.granularity as Granularity, from, to);
+      if (bucketCount(from, to, g) > MAX_BUCKETS) {
+        throw new ValidationError(`time range too large for granularity "${g}" (over ${MAX_BUCKETS} buckets); use a coarser granularity or a shorter range`);
+      }
+    }
   }
   const orderBy = raw.orderBy ?? null;
   if (orderBy !== null && (!Array.isArray(orderBy) || orderBy.some((o) => !isObj(o) || typeof o.field !== "string" || !["asc", "desc"].includes(String(o.direction))))) {
@@ -326,6 +339,29 @@ function matches(def: ViewDef, r: Row, f: MetricsFilter): boolean {
 
 const STEP: Record<Exclude<Granularity, "auto" | "month">, number> = { minute: 60e3, hour: 3600e3, day: 86400e3, week: 7 * 86400e3 };
 
+/** Most time buckets one query may produce (a year of hours is 8,760). */
+export const MAX_BUCKETS = 10_000;
+
+/** About how many buckets `g` splits the range into (months counted as 28 days, so it never undercounts). */
+function bucketCount(from: string, to: string, g: Exclude<Granularity, "auto">): number {
+  const span = Date.parse(to) - Date.parse(from);
+  return Math.ceil(span / (g === "month" ? 28 * 86400e3 : STEP[g])) + 1;
+}
+
+/** Operators each filter type accepts (what `matches` implements). */
+const FILTER_OPERATORS: Record<string, string[]> = {
+  null: ["is null", "is not null"],
+  boolean: ["=", "<>"],
+  datetime: ["=", ">", "<", ">=", "<="],
+  number: ["=", ">", "<", ">=", "<="],
+  numberObject: ["=", ">", "<", ">=", "<="],
+  string: ["=", "contains", "does not contain", "starts with", "ends with"],
+  stringObject: ["=", "contains", "does not contain", "starts with", "ends with"],
+  stringOptions: ["any of", "none of"],
+  categoryOptions: ["any of", "none of"],
+  arrayOptions: ["any of", "all of", "none of"],
+};
+
 export function resolveGranularity(g: Granularity, from: string, to: string): Exclude<Granularity, "auto"> {
   if (g !== "auto") return g;
   const span = Date.parse(to) - Date.parse(from);
@@ -407,6 +443,9 @@ export async function runMetricsQuery(env: Env, projectId: string, q: MetricsQue
       const { time_dimension: _t, ...rest } = key;
       return [JSON.stringify(rest), rest] as const;
     })).values()];
+    if (bucketCount(q.fromTimestamp, q.toTimestamp, g) > MAX_BUCKETS) {
+      throw new ValidationError(`time range too large for granularity "${g}" (over ${MAX_BUCKETS} buckets)`);
+    }
     const buckets: string[] = [];
     for (let t = bucketStart(q.fromTimestamp, g); t < Date.parse(q.toTimestamp); t = nextBucket(t, g)) buckets.push(new Date(t).toISOString());
     if (series.length * buckets.length <= (q.config?.row_limit ?? 100) || dims.length === 0) {

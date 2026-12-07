@@ -64,6 +64,23 @@ type IngestionEvent = { id?: string; type?: string; timestamp?: string; body?: R
 
 export const s = (v: unknown): string | null | undefined =>
   v === undefined ? undefined : v === null ? null : String(v);
+/**
+ * A timestamp as UTC ISO-8601. Stored timestamps are compared as strings (time
+ * filters, ordering, metrics windows), so an offset like +08:00 must not be kept.
+ */
+export const ts = (v: unknown): string | null | undefined => {
+  const t = s(v);
+  if (!t) return t;
+  const ms = Date.parse(t);
+  if (Number.isNaN(ms)) throw new ValidationError(`invalid timestamp "${t}"`);
+  return new Date(ms).toISOString();
+};
+/** A `since`/`until` query value as UTC ISO; unparsable values pass through unchanged. */
+const isoQuery = (v: string | undefined): string | undefined => {
+  if (!v) return v;
+  const ms = Date.parse(v);
+  return Number.isNaN(ms) ? v : new Date(ms).toISOString();
+};
 export const n = (v: unknown): number | null | undefined => {
   if (v === undefined) return undefined;
   if (v === null) return null;
@@ -73,7 +90,7 @@ export const n = (v: unknown): number | null | undefined => {
 export const obj = (v: unknown): Record<string, unknown> | null | undefined =>
   v === undefined ? undefined : v === null ? null : typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
 
-function toTraceInput(b: Record<string, unknown>, ts?: string): TraceInput {
+function toTraceInput(b: Record<string, unknown>, eventTs?: string): TraceInput {
   if (!b.id) throw new ValidationError("trace body.id is required");
   return {
     id: String(b.id),
@@ -87,7 +104,7 @@ function toTraceInput(b: Record<string, unknown>, ts?: string): TraceInput {
     release: s(b.release),
     version: s(b.version),
     environment: s(b.environment),
-    timestamp: s(b.timestamp) ?? ts,
+    timestamp: ts(b.timestamp) ?? ts(eventTs),
   };
 }
 
@@ -108,9 +125,9 @@ function toObservationInput(b: Record<string, unknown>, type: ObservationType | 
     parentObservationId: s(b.parentObservationId),
     type: resolvedType,
     name: s(b.name),
-    startTime: s(b.startTime),
-    endTime: s(b.endTime),
-    completionStartTime: s(b.completionStartTime),
+    startTime: ts(b.startTime),
+    endTime: ts(b.endTime),
+    completionStartTime: ts(b.completionStartTime),
     model: s(b.model),
     modelParameters: obj(b.modelParameters),
     input: b.input,
@@ -152,7 +169,7 @@ export function toScoreInput(b: Record<string, unknown>): ScoreInput {
     comment: s(b.comment),
     author: s(b.author),
     metadata: obj(b.metadata),
-    timestamp: s(b.timestamp),
+    timestamp: ts(b.timestamp),
     configId: s(b.configId),
   };
 }
@@ -183,8 +200,8 @@ export async function applyIngestionEvent(env: Env, projectId: string, ev: Inges
       const bodyType = s(body.type);
       if (!bodyType) o.type = undefined;
     }
-    if (type === "event-create" && !o.endTime) o.endTime = o.startTime ?? ev.timestamp;
-    if (!o.startTime && type.endsWith("-create")) o.startTime = ev.timestamp;
+    if (type === "event-create" && !o.endTime) o.endTime = o.startTime ?? ts(ev.timestamp);
+    if (!o.startTime && type.endsWith("-create")) o.startTime = ts(ev.timestamp);
     return upsertObservation(env, projectId, o);
   }
   throw new ValidationError(`unknown event type "${type}"`);
@@ -355,8 +372,8 @@ tracingApi.get("/traces", async (c) => {
     name: q.name,
     environment: q.environment,
     tags,
-    since: q.since,
-    until: q.until,
+    since: isoQuery(q.since),
+    until: isoQuery(q.until),
     search: q.search,
     searchContent: (c.req.queries("searchType") ?? []).includes("content"),
     limit: intQuery(q.limit),
@@ -367,7 +384,7 @@ tracingApi.get("/traces", async (c) => {
 
 tracingApi.get("/users", async (c) => {
   const q = c.req.query();
-  return c.json({ users: await listUsers(c.env, projectOf(c), { search: q.search, environment: q.environment, since: q.since, limit: intQuery(q.limit), offset: intQuery(q.offset) }) });
+  return c.json({ users: await listUsers(c.env, projectOf(c), { search: q.search, environment: q.environment, since: isoQuery(q.since), limit: intQuery(q.limit), offset: intQuery(q.offset) }) });
 });
 
 tracingApi.get("/users/:id", async (c) => {
@@ -394,7 +411,7 @@ tracingApi.get("/sessions", async (c) => {
   const sessions = await listSessions(c.env, projectOf(c), {
     userId: q.userId,
     environment: q.environment,
-    since: q.since,
+    since: isoQuery(q.since),
     limit: intQuery(q.limit),
     offset: intQuery(q.offset),
   });
@@ -429,7 +446,7 @@ tracingApi.get("/scores", async (c) => {
     traceId: q.traceId,
     name: q.name,
     source: q.source,
-    since: q.since,
+    since: isoQuery(q.since),
     limit: intQuery(q.limit),
   });
   return c.json({ scores });
@@ -445,6 +462,6 @@ tracingApi.get("/environments", async (c) => {
 
 tracingApi.get("/metrics/daily", async (c) => {
   const q = c.req.query();
-  const rows = await dailyMetrics(c.env, projectOf(c), { since: q.since, until: q.until, environment: q.environment });
+  const rows = await dailyMetrics(c.env, projectOf(c), { since: isoQuery(q.since), until: isoQuery(q.until), environment: q.environment });
   return c.json({ rows });
 });
