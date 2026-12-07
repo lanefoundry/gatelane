@@ -1,12 +1,13 @@
 import { Hono } from "hono";
 import type { Env, CaptureInput } from "./types.js";
 import { capture, writeAuditLog } from "./db.js";
+import { isInstanceToken } from "./auth.js";
 
 export const captureEndpoint = new Hono<{ Bindings: Env }>();
 
 captureEndpoint.post("/capture", async (c) => {
   const token = c.req.header("Authorization")?.replace("Bearer ", "");
-  if (token !== c.env.GATELANE_CAPTURE_TOKEN) {
+  if (!isInstanceToken(c.env, token)) {
     return c.json({ error: "unauthorized" }, 401);
   }
 

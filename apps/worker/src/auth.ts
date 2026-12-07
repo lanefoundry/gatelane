@@ -64,6 +64,17 @@ export function isAdminRequest(env: Env, authorization: string | undefined): boo
   return isAdminToken(env, tokenFromAuthHeader(authorization));
 }
 
+/**
+ * True for GATELANE_CAPTURE_TOKEN or GATELANE_ADMIN_TOKEN. For the gate routes
+ * that read a raw token (`/v1/capture`, the canary endpoints) rather than going
+ * through `requireToken`; project keys never match.
+ */
+export function isInstanceToken(env: Env, token: string | undefined): boolean {
+  if (!token) return false;
+  if (isAdminToken(env, token)) return true;
+  return !!env.GATELANE_CAPTURE_TOKEN && safeEqual(token, env.GATELANE_CAPTURE_TOKEN);
+}
+
 type Resolved = { kind: AuthKind; projectId: string } | { error: string; status: 401 | 404 };
 
 const LAST_USED_EVERY_MS = 3600_000;
