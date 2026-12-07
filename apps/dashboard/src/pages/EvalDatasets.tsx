@@ -2,10 +2,11 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Layout } from "../components/Layout";
 import { DataTable } from "../components/DataTable";
-import { PageState, Payload, Pill, buttonStyle, card, fmtTime, inputStyle, sectionTitle, shortId } from "../components/format";
+import { PageState, Payload, Pill, buttonStyle, card, fmtMs, fmtTime, fmtUsd, inputStyle, sectionTitle, shortId } from "../components/format";
 import {
-  addEvalDatasetItem, createEvalDataset, freezeEvalDataset, getEvalDataset, getEvalDatasets, setEvalDatasetItemStatus,
-  type EvalDataset,
+  addEvalDatasetItem, compareEvalDatasetRuns, createEvalDataset, deleteEvalDatasetRun, freezeEvalDataset, getEvalDataset,
+  getEvalDatasetRuns, getEvalDatasets, setEvalDatasetItemStatus,
+  type DatasetRunCell, type DatasetRunStats, type EvalDataset,
 } from "../lib/api";
 
 export function EvalDatasetsPage() {
@@ -91,6 +92,7 @@ export function EvalDatasetDetailPage({ name }: { name: string }) {
         {freeze.error && <span style={{ fontSize: 13, color: "#dc2626" }}>{String(freeze.error)}</span>}
       </div>
       <PageState isLoading={isLoading} error={error} />
+      {data && <DatasetRunsSection name={name} />}
       {data && (
         <>
           <form
@@ -136,5 +138,137 @@ export function EvalDatasetDetailPage({ name }: { name: string }) {
         </>
       )}
     </Layout>
+  );
+}
+
+const fmtScore = (v: unknown) => (typeof v === "number" ? (Number.isInteger(v) ? String(v) : v.toFixed(3)) : v == null ? "-" : String(v));
+
+/**
+ * Runs of this dataset (created by apps through POST /api/public/dataset-run-items):
+ * aggregates per run, and the per-item side by side of two picked runs.
+ */
+function DatasetRunsSection({ name }: { name: string }) {
+  const queryClient = useQueryClient();
+  const key = ["eval-dataset-runs", name];
+  const { data, isLoading, error } = useQuery({ queryKey: key, queryFn: () => getEvalDatasetRuns(name) });
+  const [picked, setPicked] = useState<string[]>([]);
+  const remove = useMutation({
+    mutationFn: (run: string) => deleteEvalDatasetRun(name, run),
+    onSuccess: (_, run) => {
+      setPicked((p) => p.filter((n) => n !== run));
+      void queryClient.invalidateQueries({ queryKey: key });
+    },
+  });
+  const runs = data?.runs ?? [];
+  const scoreNames = [...new Set(runs.flatMap((r) => Object.keys(r.scores)))].sort();
+  // Pick up to two runs; a third pick replaces the older one.
+  const toggle = (run: string) =>
+    setPicked((p) => (p.includes(run) ? p.filter((n) => n !== run) : [...p, run].slice(-2)));
+
+  return (
+    <section style={{ marginBottom: 24 }}>
+      <div style={sectionTitle}>Runs</div>
+      <PageState isLoading={isLoading} error={error} />
+      {data && runs.length === 0 && (
+        <div style={{ ...card, color: "#9ca3af", fontSize: 13 }}>
+          No runs yet. Run your app over the items and link each trace with <code>POST /api/public/dataset-run-items</code> {"{ runName, datasetItemId, traceId }"}.
+        </div>
+      )}
+      {runs.length > 0 && (
+        <>
+          <p style={{ color: "#6b7280", fontSize: 13, margin: "0 0 8px" }}>Tick two runs to compare them item by item.</p>
+          <DataTable<DatasetRunStats>
+            columns={[
+              {
+                key: "pick", label: "",
+                render: (r) => (
+                  <input type="checkbox" aria-label={`Compare ${r.name}`} checked={picked.includes(r.name)} onChange={() => toggle(r.name)} />
+                ),
+              },
+              { key: "name", label: "Run", render: (r) => <span style={{ fontWeight: 600 }} title={r.description ?? undefined}>{r.name}</span> },
+              { key: "itemCount", label: "Items" },
+              { key: "avgLatencyMs", label: "Avg latency", render: (r) => fmtMs(r.avgLatencyMs) },
+              { key: "totalCostUsd", label: "Total cost", render: (r) => fmtUsd(r.totalCostUsd) },
+              ...scoreNames.map((s) => ({
+                key: `score:${s}`, label: `avg ${s}`,
+                render: (r: DatasetRunStats) => (r.scores[s] ? <span title={`${r.scores[s].count} scores`}>{fmtScore(r.scores[s].avg)}</span> : "-"),
+              })),
+              { key: "createdAt", label: "Created", render: (r) => fmtTime(r.createdAt) },
+              {
+                key: "delete", label: "",
+                render: (r) => (
+                  <button
+                    type="button"
+                    style={{ ...inputStyle, cursor: "pointer", padding: "2px 8px" }}
+                    disabled={remove.isPending}
+                    onClick={() => { if (window.confirm(`Delete run "${r.name}" and its links? Traces are kept.`)) remove.mutate(r.name); }}
+                  >
+                    Delete
+                  </button>
+                ),
+              },
+            ]}
+            rows={runs}
+          />
+          {remove.error && <div style={{ color: "#dc2626", fontSize: 13 }}>{String(remove.error)}</div>}
+          {picked.length === 2 && <RunComparison name={name} runs={picked} />}
+        </>
+      )}
+    </section>
+  );
+}
+
+function RunCellView({ cell }: { cell: DatasetRunCell | null }) {
+  if (!cell) return <div style={{ color: "#9ca3af", fontSize: 13 }}>(not run)</div>;
+  return (
+    <div>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", fontSize: 12, color: "#6b7280", marginBottom: 6 }}>
+        <a href={`#trace/${encodeURIComponent(cell.traceId)}`} style={{ color: "#2563eb" }}>trace {shortId(cell.traceId)}</a>
+        {!cell.traceFound && <Pill tone="amber">trace not ingested</Pill>}
+        <span>{fmtMs(cell.latencyMs)}</span>
+        <span>{fmtUsd(cell.costUsd)}</span>
+        {Object.entries(cell.scores).map(([k, v]) => <Pill key={k} tone="blue">{k}: {fmtScore(v)}</Pill>)}
+      </div>
+      <Payload value={cell.output} />
+    </div>
+  );
+}
+
+function RunComparison({ name, runs }: { name: string; runs: string[] }) {
+  const { data, isLoading, error } = useQuery({
+    queryKey: ["eval-dataset-runs-compare", name, ...runs],
+    queryFn: () => compareEvalDatasetRuns(name, runs),
+  });
+  return (
+    <div style={{ marginTop: 16 }}>
+      <div style={sectionTitle}>{runs[0]} vs {runs[1]}</div>
+      <PageState isLoading={isLoading} error={error} />
+      {data && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          {data.items.map((it) => (
+            <div key={it.id} style={card}>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12 }}>
+                <div>
+                  <div style={sectionTitle}>Input <code style={{ textTransform: "none", fontWeight: 400 }}>{shortId(it.id, 12)}</code></div>
+                  <Payload value={it.input} />
+                  {it.expectedOutput != null && (
+                    <>
+                      <div style={{ ...sectionTitle, marginTop: 8 }}>Expected</div>
+                      <Payload value={it.expectedOutput} />
+                    </>
+                  )}
+                </div>
+                {runs.map((r) => (
+                  <div key={r}>
+                    <div style={sectionTitle}>{r}</div>
+                    <RunCellView cell={it.runs[r] ?? null} />
+                  </div>
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
