@@ -8,7 +8,7 @@
 3. evaluator filter.tags 為字串 → Evaluators 頁整個 app 白屏（無 error boundary）— eval-api.ts:504-510, Evaluators.tsx:175
 4. 受保護 prompt 標籤可用其他標籤或 latest 刪除 — prompts-store.ts:478
 
-## P1 功能錯誤
+## P1 功能錯誤（全部已修：5、12 由 PR #29，其餘由 PR #31，2026-12-07 部署並線上重測通過；9 的「改用專案 LLM connection」未做）
 5. 成本只在首事件計算，更新 usage/model 不重算
 6. 帶時區偏移的時間以原字串儲存，篩選/排序/metrics 錯
 7. metrics 大範圍 + 分鐘粒度讓 Worker 503
