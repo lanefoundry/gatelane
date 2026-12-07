@@ -50,7 +50,7 @@
 - [x] 這些端點開放專案 key
 
 ### M3 — 接入三個專案
-- [ ] `default` 改名為 nobodyclimb，換成 nobodyclimb 專屬 key（preview / production 共用，用 environment 區分）
+- [x] `default` 改名為 nobodyclimb，換成 nobodyclimb 專屬 key（preview / production 共用，用 environment 區分）
 - [ ] quidproquo、daodao 各建專案與 key，送 environment，改 secret／設定接入 gatelane
 - [ ] gatelane 原生功能（captures、canary、replay、OOB、MCP fixtures）維持實例層級，只收 admin / 舊 token；之後有需要再改
 
@@ -58,3 +58,7 @@
 - 2026-12-06：計畫建立
 - 2026-12-07：M1 程式完成；新增 `GET /v1/environments`（環境下拉選單）與 `GET /v1/whoami`。prompt metrics（`/v1/prompts/:name/metrics`）仍跨專案彙總，M2 一併處理
 - 2026-12-07：M2 程式完成（migration 0017）。有子表的 eval_datasets、annotation_queues 連同子表一起重建：D1 強制外鍵，先刪有子資料的父表會累積違規、rename 不會清掉，`defer_foreign_keys` 救不了
+- 2026-12-07：M2 合併（#28）並部署：0017 套用前的 D1 bookmark `00000041-00000000-00005139-47222eff1380167bac46c46c188040b7`；version `20dd9aa7`。線上 smoke（smoke-m2 專案建 key → prompt／score config 隔離、default 看不到、oob 403、有 prompt 時刪專案 409）通過並已清除
+- 2026-12-07：M3 第一步：`default` 顯示名稱改為 nobodyclimb（id 不變），建 nobodyclimb key（存在 `~/.config/gatelane/preview.env` 的 `NOBODYCLIMB_GL_*`），nobodyclimb preview／production 的 `LANGFUSE_PUBLIC_KEY`／`LANGFUSE_SECRET_KEY` 換成這把 key；preview 實測 trace 進 nobodyclimb 專案、env=preview
+- 2026-12-07：quidproquo：建專案 `quidproquo` 與 key（`QUIDPROQUO_GL_*`）；PR vincentxuu/quidproquo#270（global_fetch_strictly_public、environment、gatelane trace 連結）合併；preview secrets 已換，實測 trace＋8 spans＋3 scores 進 quidproquo 專案、env=preview。daodao 程式碼沒有接 Langfuse：AI 呼叫集中在 daodao-ai-backend（Python，`src/services/llm/logging_client.py` 已寫 AIQueryLog），接入要新增 tracing，另議
+- 2026-12-07：quidproquo production secrets 換成 gatelane；正式站實測 trace（blog-rag，output＋5 spans＋3 scores）進 quidproquo 專案、env=production。nobodyclimb 正式站尚無 trace（只有 preview 與測試資料）

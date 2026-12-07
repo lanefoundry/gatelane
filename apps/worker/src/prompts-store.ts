@@ -475,7 +475,18 @@ export async function assertLabelsChangeable(env: Env, projectId: string, labels
 /** Labels carried by the versions a delete would remove. */
 export async function labelsOfVersions(env: Env, projectId: string, name: string, opts: { version?: number; label?: string }): Promise<string[]> {
   const map = await labelsByVersion(env, projectId, name);
-  if (opts.label !== undefined) return map.size ? [opts.label] : [];
+  if (opts.label !== undefined) {
+    // Deleting by label deletes the whole version, so every label on it counts
+    // (including the one named, which may be the implicit "latest").
+    let version: number;
+    try {
+      version = await versionForLabel(env, projectId, name, opts.label);
+    } catch (err) {
+      if (err instanceof PromptNotFound) return [];
+      throw err;
+    }
+    return [...new Set([opts.label, ...(map.get(version) ?? [])])];
+  }
   if (opts.version !== undefined) return map.get(opts.version) ?? [];
   return [...map.values()].flat();
 }

@@ -1,7 +1,7 @@
 import { Hono } from "hono";
-import type { Env } from "./types.js";
+import { requireToken, type AppEnv } from "./auth.js";
 
-export const replayApi = new Hono<{ Bindings: Env }>();
+export const replayApi = new Hono<AppEnv>();
 
 /** Parse a D1 captures row back into the wire CaptureRecord shape. */
 function rowToCapture(row: Record<string, unknown>): Record<string, unknown> {
@@ -23,7 +23,7 @@ function rowToCapture(row: Record<string, unknown>): Record<string, unknown> {
   };
 }
 
-replayApi.get("/captures", async (c) => {
+replayApi.get("/captures", requireToken, async (c) => {
   const since = c.req.query("since");
   const model = c.req.query("model");
   const limit = Math.min(Number(c.req.query("limit") ?? 100), 1000);
@@ -47,42 +47,42 @@ replayApi.get("/captures", async (c) => {
   return c.json({ captures: results.map((row) => rowToCapture(row as Record<string, unknown>)) });
 });
 
-replayApi.get("/datasets/:id", async (c) => {
+replayApi.get("/datasets/:id", requireToken, async (c) => {
   const id = c.req.param("id");
   const dataset = await c.env.DB.prepare("SELECT * FROM datasets WHERE id = ?").bind(id).first();
   if (!dataset) return c.json({ error: "not found" }, 404);
   return c.json(dataset);
 });
 
-replayApi.get("/replay-runs", async (c) => {
+replayApi.get("/replay-runs", requireToken, async (c) => {
   const result = await c.env.DB.prepare(
     "SELECT * FROM replay_runs ORDER BY created_at DESC LIMIT 50",
   ).all();
   return c.json({ runs: result.results });
 });
 
-replayApi.get("/replay-runs/:id", async (c) => {
+replayApi.get("/replay-runs/:id", requireToken, async (c) => {
   const id = c.req.param("id");
   const run = await c.env.DB.prepare("SELECT * FROM replay_runs WHERE id = ?").bind(id).first();
   if (!run) return c.json({ error: "not found" }, 404);
   return c.json(run);
 });
 
-replayApi.get("/promotions", async (c) => {
+replayApi.get("/promotions", requireToken, async (c) => {
   const result = await c.env.DB.prepare(
     "SELECT * FROM promotions ORDER BY created_at DESC LIMIT 50",
   ).all();
   return c.json({ promotions: result.results });
 });
 
-replayApi.get("/promotions/:id", async (c) => {
+replayApi.get("/promotions/:id", requireToken, async (c) => {
   const id = c.req.param("id");
   const promotion = await c.env.DB.prepare("SELECT * FROM promotions WHERE id = ?").bind(id).first();
   if (!promotion) return c.json({ error: "not found" }, 404);
   return c.json(promotion);
 });
 
-replayApi.get("/audit-log", async (c) => {
+replayApi.get("/audit-log", requireToken, async (c) => {
   const result = await c.env.DB.prepare(
     "SELECT * FROM audit_log ORDER BY created_at DESC LIMIT 100",
   ).all();

@@ -26,7 +26,7 @@ import type { Env } from "./types.js";
 import { s, toScoreInput } from "./tracing-api.js";
 import { isAdminRequest, projectOf, requireProject, type AppEnv } from "./auth.js";
 import { OBSERVATION_TYPES, ValidationError, getTrace, insertScore, normalizeScore, rowToObservation } from "./tracing-store.js";
-import { EVALUATOR_TARGETS, JUDGE_SCORE_TYPES, REPLY_FORMATS, judgeCallerFromEnv, rowToEvaluator, runEvaluator } from "./online-eval.js";
+import { EVALUATOR_TARGETS, JUDGE_SCORE_TYPES, evaluatorFilterError, REPLY_FORMATS, judgeCallerFromEnv, rowToEvaluator, runEvaluator } from "./online-eval.js";
 
 export const evalApi = new Hono<AppEnv>();
 
@@ -502,7 +502,8 @@ function parseEvaluatorBody(b: Row, partial: boolean) {
     out.max_per_run = m;
   }
   if (b.filter !== undefined) {
-    if (typeof b.filter !== "object" || b.filter === null || Array.isArray(b.filter)) throw new ValidationError("filter must be an object");
+    const filterError = evaluatorFilterError(b.filter);
+    if (filterError) throw new ValidationError(filterError);
     const f = b.filter as Row;
     if (f.observationType !== undefined && !(OBSERVATION_TYPES as string[]).includes(String(f.observationType))) {
       throw new ValidationError(`filter.observationType must be one of: ${OBSERVATION_TYPES.join(", ")}`);

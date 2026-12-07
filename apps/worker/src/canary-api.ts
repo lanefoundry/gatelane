@@ -1,8 +1,9 @@
 import { Hono } from "hono";
 import { parseCanaryRule } from "@lanefoundry/gatelane-engine/canary";
+import { requireToken, type AppEnv } from "./auth.js";
 import type { Env } from "./types.js";
 
-export const canaryApi = new Hono<{ Bindings: Env }>();
+export const canaryApi = new Hono<AppEnv>();
 
 function requireAuth(c: { req: { header: (name: string) => string | undefined }; env: Env }) {
   const token = c.req.header("Authorization")?.replace("Bearer ", "");
@@ -39,7 +40,7 @@ function rowToCanary(row: Record<string, unknown>) {
 
 // ── Datasets list (supplements the GET /datasets/:id in replay-api) ──
 
-canaryApi.get("/datasets", async (c) => {
+canaryApi.get("/datasets", requireToken, async (c) => {
   const limit = Math.min(Number(c.req.query("limit") ?? 50), 200);
   const { results } = await c.env.DB.prepare(
     "SELECT * FROM datasets ORDER BY created_at DESC LIMIT ?",
@@ -49,7 +50,7 @@ canaryApi.get("/datasets", async (c) => {
 
 // ── Canary endpoints ────────────────────────────────────────────────
 
-canaryApi.get("/canaries", async (c) => {
+canaryApi.get("/canaries", requireToken, async (c) => {
   const state = c.req.query("state");
   const limit = Math.min(Number(c.req.query("limit") ?? 50), 200);
 
@@ -66,7 +67,7 @@ canaryApi.get("/canaries", async (c) => {
   return c.json({ canaries: results.map((r) => rowToCanary(r as Record<string, unknown>)) });
 });
 
-canaryApi.get("/canaries/:id", async (c) => {
+canaryApi.get("/canaries/:id", requireToken, async (c) => {
   const id = c.req.param("id");
   const row = await c.env.DB.prepare(
     "SELECT * FROM canary_deployments WHERE id = ?",

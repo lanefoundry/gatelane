@@ -238,6 +238,25 @@ stamps it into every `package.json` and into the Python `pyproject.toml`.
   ships: per-item coverage marked Partial, Minimal or Not covered, and
   the garak / PyRIT / Promptfoo integration marked not implemented.
 
+### Fixed
+
+- Worker: the replay and canary read routes (`/v1/captures`, `/v1/datasets`,
+  `/v1/replay-runs`, `/v1/promotions`, `/v1/audit-log`, `/v1/canaries`, with
+  their `/:id` routes) required no token. They now take the admin or capture
+  token and refuse project keys, like the other instance-wide routes.
+- Worker: concurrent ingestion events for the same trace or observation no
+  longer overwrite each other. The Langfuse SDKs send a trace's create and its
+  later update (output, metadata, a span's end time) in separate batches that
+  can be handled at the same time; each event is now one atomic upsert that
+  updates only the fields it carries and merges metadata and tags in SQL. A
+  generation is re-priced when a later event brings its model or usage.
+- Worker: deleting a prompt version through another label, or `latest`, no
+  longer bypasses a protected label on that version.
+- Worker: evaluator filters are validated (`tags` must be a list of strings,
+  other fields strings, no unknown keys); filters saved earlier are read
+  leniently. Dashboard: a page that fails to render no longer blanks the
+  whole app.
+
 ## [0.2.0] — 2026-10-24
 
 ### Added

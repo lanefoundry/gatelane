@@ -121,11 +121,13 @@ describe("prompt automations", () => {
 
     // v2 takes "latest" from v1: created for v2, updated for v1.
     await create({ name: "support", prompt: "Hello {{name}}" });
-    expect(sent.slice(1).map((s) => [JSON.parse(s.body).action, JSON.parse(s.body).prompt.version])).toEqual([["created", 2], ["updated", 1]]);
+    // Webhooks go out in parallel, so compare without relying on arrival order.
+    const byVersion = (a: unknown[], b: unknown[]) => Number(b[1]) - Number(a[1]);
+    expect(sent.slice(1).map((s) => [JSON.parse(s.body).action, JSON.parse(s.body).prompt.version]).sort(byVersion)).toEqual([["created", 2], ["updated", 1]]);
     // Promoting v2 moves production: one event for the version gaining it, one for the version losing it.
     await call("PATCH", "/v1/prompts/support/versions/2", { newLabels: ["production"] });
     const promo = sent.slice(3).map((s) => JSON.parse(s.body));
-    expect(promo.map((p) => [p.action, p.prompt.version, p.prompt.labels])).toEqual([
+    expect(promo.map((p) => [p.action, p.prompt.version, p.prompt.labels]).sort(byVersion)).toEqual([
       ["updated", 2, ["production", "latest"]],
       ["updated", 1, []],
     ]);
