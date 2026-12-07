@@ -13,6 +13,9 @@ stamps it into every `package.json` and into the Python `pyproject.toml`.
 ## [Unreleased]
 
 ### Added
+- Worker: evaluators can judge with Workers AI (`GATELANE_JUDGE_PROVIDER=workers-ai`
+  plus an `[ai]` binding, model via `GATELANE_JUDGE_MODEL`) or with one of their
+  project's own LLM connections (`judgeProvider` on the evaluator, migration 0019).
 
 - Worker: prompts, evaluation and LLM connections are project-scoped
   (multi-project, M2). Prompts (labels, tags, protected labels, automations),

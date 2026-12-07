@@ -28,7 +28,9 @@ import type { Env } from "./types.js";
 import { s, toScoreInput } from "./tracing-api.js";
 import { isAdminRequest, projectOf, requireProject, type AppEnv } from "./auth.js";
 import { OBSERVATION_TYPES, ValidationError, getTrace, insertScore, normalizeScore, rowToObservation } from "./tracing-store.js";
-import { EVALUATOR_TARGETS, JUDGE_SCORE_TYPES, evaluatorFilterError, REPLY_FORMATS, judgeCallerFromEnv, rowToEvaluator, runEvaluator } from "./online-eval.js";
+import { EVALUATOR_TARGETS, JUDGE_SCORE_TYPES, evaluatorFilterError, REPLY_FORMATS, rowToEvaluator, runEvaluatorWithJudge } from "./online-eval.js";
+import { modelsFor } from "./llm-connections.js";
+import { EncryptionUnavailable } from "./secrets.js";
 
 export const evalApi = new Hono<AppEnv>();
 
@@ -133,6 +135,7 @@ class NotFound extends Error {}
 evalApi.onError((err, c) => {
   if (err instanceof NotFound) return c.json({ error: err.message }, 404);
   if (err instanceof ValidationError) return c.json({ error: err.message }, 400);
+  if (err instanceof EncryptionUnavailable) return c.json({ error: err.message }, 503);
   if (err instanceof SyntaxError) return c.json({ error: "invalid JSON" }, 400);
   if (/UNIQUE constraint failed/.test(String(err))) return c.json({ error: "already exists" }, 409);
   throw err;
@@ -563,6 +566,10 @@ function parseEvaluatorBody(b: Row, partial: boolean) {
     out.filter = JSON.stringify(b.filter);
   }
   if (b.judgeModel !== undefined) out.judge_model = s(b.judgeModel) ?? null;
+  if (b.judgeProvider !== undefined && b.judgeProvider !== null && typeof b.judgeProvider !== "string") {
+    throw new ValidationError("judgeProvider must be the name of an LLM connection of this project, or null");
+  }
+  if (b.judgeProvider !== undefined) out.judge_provider = s(b.judgeProvider) ?? null;
   if (b.replyFormat !== undefined) {
     const f = String(b.replyFormat);
     if (!(REPLY_FORMATS as string[]).includes(f)) throw new ValidationError(`replyFormat must be one of: ${REPLY_FORMATS.join(", ")}`);
@@ -570,6 +577,24 @@ function parseEvaluatorBody(b: Row, partial: boolean) {
   }
   if (b.enabled !== undefined) out.enabled = b.enabled ? 1 : 0;
   return out;
+}
+
+/**
+ * `judgeProvider` must name an LLM connection of the caller's project (by
+ * provider name or id; stored as the provider name), and the evaluator needs
+ * a model: its judgeModel or the connection's first model.
+ */
+async function checkJudgeConnection(env: Env, projectId: string, fields: Row, current: Row | null): Promise<void> {
+  const provider = fields.judge_provider !== undefined ? fields.judge_provider : current?.judge_provider ?? null;
+  if (!provider) return;
+  const row = await env.DB.prepare("SELECT * FROM llm_connections WHERE project_id = ? AND (id = ? OR provider = ?)")
+    .bind(projectId, provider, provider).first<Row>();
+  if (!row) throw new ValidationError(`judgeProvider: LLM connection "${String(provider)}" not found in this project`);
+  if (fields.judge_provider !== undefined) fields.judge_provider = String(row.provider);
+  const model = fields.judge_model !== undefined ? fields.judge_model : current?.judge_model ?? null;
+  if (!model && modelsFor(row).length === 0) {
+    throw new ValidationError(`judgeModel is required: LLM connection "${String(row.provider)}" lists no models`);
+  }
 }
 
 evalApi.get("/evaluators", async (c) => {
@@ -584,6 +609,7 @@ evalApi.get("/evaluators", async (c) => {
 
 evalApi.post("/evaluators", async (c) => {
   const fields = parseEvaluatorBody(await c.req.json<Row>(), false);
+  await checkJudgeConnection(c.env, projectOf(c), fields, null);
   const id = crypto.randomUUID();
   const cols = ["id", "project_id", ...Object.keys(fields)];
   await c.env.DB.prepare(`INSERT INTO evaluators (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`)
@@ -594,6 +620,9 @@ evalApi.post("/evaluators", async (c) => {
 evalApi.patch("/evaluators/:id", async (c) => {
   const fields = parseEvaluatorBody(await c.req.json<Row>(), true);
   if (Object.keys(fields).length === 0) throw new ValidationError("nothing to update");
+  if (fields.judge_provider !== undefined || fields.judge_model !== undefined) {
+    await checkJudgeConnection(c.env, projectOf(c), fields, await evaluatorById(c.env, projectOf(c), c.req.param("id")));
+  }
   const sets = Object.keys(fields).map((k) => `${k} = ?`).join(", ");
   const r = await c.env.DB.prepare(`UPDATE evaluators SET ${sets}, updated_at = ? WHERE id = ? AND project_id = ?`)
     .bind(...Object.values(fields), now(), c.req.param("id"), projectOf(c)).run();
@@ -615,7 +644,7 @@ evalApi.post("/evaluators/:id/run", async (c) => {
   const row = await evaluatorById(c.env, projectOf(c), c.req.param("id"));
   const b = await c.req.json<Row>().catch(() => ({} as Row));
   const since = isoOrUndefined(b.since, "since");
-  const summary = await runEvaluator(c.env, rowToEvaluator(row), judgeCallerFromEnv(c.env), { since });
+  const summary = await runEvaluatorWithJudge(c.env, rowToEvaluator(row), { since });
   return c.json(summary);
 });
 
