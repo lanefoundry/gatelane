@@ -108,3 +108,23 @@
 nobodyclimb 的 judge 結果只寫在 span output，沒有送成 Langfuse score，所以 gatelane 上沒有分數；這是 nobodyclimb 的設計，不是錯誤。
 
 **尚未上正式站**：#452–#455 都在 develop，需要一個 develop → main 的「merge to prod」PR。
+
+### gatelane P1（PR #31，已合併、已部署，線上重測通過）
+
+8 項中 2 項已由 #29 解決（成本重算、負延遲來自並發覆寫），#31 修其餘 6 項：
+
+| P1 | 線上重測 |
+|---|---|
+| 帶時區偏移的時間 | `+08:00` 存成 `02:00:00.000Z`，時間篩選找得到 |
+| metrics 範圍過大讓 Worker 503 | 10 年 × 每分鐘 → 400 |
+| 無效篩選延後才報錯 | 查詢與 dashboard 存檔都回 400 |
+| annotation queue 批次非原子 | 有一筆不存在 → 404，queue 仍是空的 |
+| 分數帶 configId 要重填 dataType | BOOLEAN config 送 1 → 201 |
+| 沒設評分模型時默默用 mock | run 回 400「no judge configured」；線上沒設 judge，cron 略過 |
+
+未做：evaluator 改用專案的 LLM connection（新功能）。
+
+### nobodyclimb 正式站（PR #456 merge to prod，已部署）
+
+在正式站註冊測試帳號 `gatelane-smoke@example.com` 問一題，trace `environment=production`，有回答、`latency_ms`、各步驟 span、judge 與每次模型呼叫的成本。正式站跑的是較舊的 pipeline 模式：其模型呼叫（generation）延遲顯示 0ms（外層 span 有實際時間），待修。App 的 EAS 建置失敗是既有問題（CI 沒有 `EXPO_TOKEN`），與本次無關。
+
