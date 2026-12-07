@@ -5,7 +5,8 @@
  *   DELETE          /v1/model-prices/:id
  *   GET|POST        /v1/eval-datasets           editable datasets
  *   GET             /v1/eval-datasets/:name     dataset + items
- *   POST            /v1/eval-datasets/:name/items        add item (or copy from a trace / observation)
+ *   DELETE          /v1/eval-datasets/:name     delete the dataset and its items
+ *   POST            /v1/eval-datasets/:name/items        add item (or copy from a trace / observation); an existing id is updated
  *   PATCH           /v1/eval-datasets/:name/items/:id    edit or archive an item
  *   POST            /v1/eval-datasets/:name/freeze       → immutable `datasets` row for the gate
  *   GET|POST        /v1/score-configs
@@ -16,8 +17,9 @@
  *   GET             /v1/annotation-queues/:id/items
  *   POST            /v1/annotation-queues/:id/next       claim the next pending item
  *   POST            /v1/annotation-queues/:id/items/:itemId/complete   submit scores
+ *   DELETE          /v1/annotation-queues/:id/items/:itemId
  *   GET|POST        /v1/evaluators
- *   PATCH           /v1/evaluators/:id
+ *   PATCH|DELETE    /v1/evaluators/:id                   DELETE also removes its job log
  *   POST            /v1/evaluators/:id/run               run now (optionally backfill with `since`)
  *   GET             /v1/evaluators/:id/jobs
  */
@@ -44,6 +46,13 @@ const json = (v: unknown, fallback: unknown = null) => {
 };
 const toJson = (v: unknown) => (v === undefined || v === null ? null : JSON.stringify(v));
 const now = () => new Date().toISOString();
+/** An ISO / RFC 3339 timestamp normalised to UTC (`…Z`); undefined when absent. */
+const isoOrUndefined = (v: unknown, field: string): string | undefined => {
+  if (v === undefined || v === null || v === "") return undefined;
+  const t = typeof v === "string" ? Date.parse(v) : NaN;
+  if (Number.isNaN(t)) throw new ValidationError(`${field} must be an ISO timestamp`);
+  return new Date(t).toISOString();
+};
 const requireStr = (v: unknown, field: string): string => {
   if (typeof v !== "string" || v.trim() === "") throw new ValidationError(`${field} is required`);
   return v.trim();
@@ -76,6 +85,7 @@ evalApi.post("/model-prices", async (c) => {
   if ([input, output, cacheRead ?? 0, cacheWrite ?? 0].some((n) => !Number.isFinite(n) || n < 0)) {
     throw new ValidationError("prices must be non-negative numbers");
   }
+  const startDate = isoOrUndefined(b.startDate, "startDate");
   // A shared price (every project) needs the admin token; otherwise the price belongs to the caller's project.
   const shared = b.shared === true;
   if (shared && !isAdminRequest(c.env, c.req.header("Authorization"))) {
@@ -85,7 +95,7 @@ evalApi.post("/model-prices", async (c) => {
   await c.env.DB.prepare(
     `INSERT INTO model_prices (id, model_pattern, input_per_million, output_per_million, cache_read_per_million, cache_write_per_million, start_date, project_id)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).bind(id, pattern, input, output, cacheRead, cacheWrite, s(b.startDate) ?? null, shared ? null : projectOf(c)).run();
+  ).bind(id, pattern, input, output, cacheRead, cacheWrite, startDate ?? null, shared ? null : projectOf(c)).run();
   return c.json({ id }, 201);
 });
 
@@ -152,7 +162,7 @@ evalApi.post("/eval-datasets", async (c) => {
 
 evalApi.get("/eval-datasets/:name", async (c) => {
   const ds = await datasetByName(c.env, projectOf(c), c.req.param("name"));
-  const status = c.req.query("status");
+  const status = c.req.query("status")?.toUpperCase();
   const { results } = await c.env.DB.prepare(
     `SELECT * FROM eval_dataset_items WHERE dataset_id = ? ${status ? "AND status = ?" : ""} ORDER BY created_at ASC`,
   ).bind(...(status ? [ds.id, status] : [ds.id])).all<Row>();
@@ -160,6 +170,16 @@ evalApi.get("/eval-datasets/:name", async (c) => {
     id: ds.id, name: ds.name, description: ds.description, metadata: json(ds.metadata, {}),
     items: results.map(rowToItem),
   });
+});
+
+evalApi.delete("/eval-datasets/:name", async (c) => {
+  const ds = await datasetByName(c.env, projectOf(c), c.req.param("name"));
+  // Items first: they reference the dataset.
+  await c.env.DB.batch([
+    c.env.DB.prepare("DELETE FROM eval_dataset_items WHERE dataset_id = ? AND project_id = ?").bind(ds.id, ds.project_id),
+    c.env.DB.prepare("DELETE FROM eval_datasets WHERE id = ? AND project_id = ?").bind(ds.id, ds.project_id),
+  ]);
+  return c.body(null, 204);
 });
 
 evalApi.post("/eval-datasets/:name/items", async (c) => {
@@ -186,16 +206,36 @@ evalApi.post("/eval-datasets/:name/items", async (c) => {
   }
   if (input === undefined || input === null) throw new ValidationError("input is required (or a source with input)");
 
+  // Langfuse createDatasetItem semantics: an id that already exists in this
+  // dataset is updated in place (status kept unless given). Ids are unique per
+  // project, so another project's item with the same id is never seen.
   const id = s(b.id) ?? crypto.randomUUID();
+  const projectId = projectOf(c);
+  const existing = s(b.id)
+    ? await c.env.DB.prepare("SELECT dataset_id, status FROM eval_dataset_items WHERE id = ? AND project_id = ?").bind(id, projectId).first<Row>()
+    : null;
+  if (existing && existing.dataset_id !== ds.id) {
+    return c.json({ error: `item "${id}" already belongs to another dataset in this project` }, 409);
+  }
+  let status = existing ? String(existing.status) : "ACTIVE";
+  if (b.status !== undefined) {
+    status = String(b.status).toUpperCase();
+    if (status !== "ACTIVE" && status !== "ARCHIVED") throw new ValidationError("status must be ACTIVE or ARCHIVED");
+  }
   const ts = now();
+  const traceId = sourceTraceId ?? (sourceObservationId ? await traceOfObservation(c.env, projectId, sourceObservationId) : null);
   await c.env.DB.prepare(
-    `INSERT INTO eval_dataset_items (id, dataset_id, input, expected_output, metadata, source_trace_id, source_observation_id, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).bind(id, ds.id, toJson(input), toJson(expected), JSON.stringify(b.metadata ?? {}),
-    sourceTraceId ?? (sourceObservationId ? await traceOfObservation(c.env, projectOf(c), sourceObservationId) : null),
-    sourceObservationId, ts, ts).run();
+    `INSERT INTO eval_dataset_items (id, project_id, dataset_id, input, expected_output, metadata, source_trace_id, source_observation_id, status, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT (project_id, id) DO UPDATE SET
+       input = excluded.input, expected_output = excluded.expected_output, metadata = excluded.metadata,
+       source_trace_id = excluded.source_trace_id, source_observation_id = excluded.source_observation_id,
+       status = excluded.status, updated_at = excluded.updated_at
+     WHERE eval_dataset_items.dataset_id = excluded.dataset_id`,
+  ).bind(id, projectId, ds.id, toJson(input), toJson(expected), JSON.stringify(b.metadata ?? {}),
+    traceId, sourceObservationId, status, ts, ts).run();
   await c.env.DB.prepare("UPDATE eval_datasets SET updated_at = ? WHERE id = ?").bind(ts, ds.id).run();
-  return c.json({ id }, 201);
+  return c.json({ id }, existing ? 200 : 201);
 });
 
 async function traceOfObservation(env: Env, projectId: string, observationId: string): Promise<string | null> {
@@ -213,12 +253,12 @@ evalApi.patch("/eval-datasets/:name/items/:id", async (c) => {
   if (status !== "ACTIVE" && status !== "ARCHIVED") throw new ValidationError("status must be ACTIVE or ARCHIVED");
   const ts = now();
   await c.env.DB.prepare(
-    "UPDATE eval_dataset_items SET input = ?, expected_output = ?, metadata = ?, status = ?, updated_at = ? WHERE id = ?",
+    "UPDATE eval_dataset_items SET input = ?, expected_output = ?, metadata = ?, status = ?, updated_at = ? WHERE id = ? AND dataset_id = ?",
   ).bind(
     b.input === undefined ? item.input : toJson(b.input),
     b.expectedOutput === undefined ? item.expected_output : toJson(b.expectedOutput),
     b.metadata === undefined ? item.metadata : JSON.stringify(b.metadata),
-    status, ts, item.id,
+    status, ts, item.id, ds.id,
   ).run();
   return c.json({ id: item.id, status });
 });
@@ -464,6 +504,13 @@ evalApi.post("/annotation-queues/:id/items/:itemId/complete", async (c) => {
   return c.json({ scoreIds: ids });
 });
 
+evalApi.delete("/annotation-queues/:id/items/:itemId", async (c) => {
+  const q = await queueById(c.env, projectOf(c), c.req.param("id"));
+  const r = await c.env.DB.prepare("DELETE FROM annotation_queue_items WHERE id = ? AND queue_id = ?").bind(c.req.param("itemId"), q.id).run();
+  if (!Number(r.meta?.changes ?? 0)) throw new NotFound("item not found");
+  return c.body(null, 204);
+});
+
 // --- online evaluators -----------------------------------------------------------
 
 async function evaluatorById(env: Env, projectId: string, id: string): Promise<Row> {
@@ -554,10 +601,21 @@ evalApi.patch("/evaluators/:id", async (c) => {
   return c.json({ id: c.req.param("id") });
 });
 
+evalApi.delete("/evaluators/:id", async (c) => {
+  const row = await evaluatorById(c.env, projectOf(c), c.req.param("id"));
+  // Scores the evaluator already wrote stay; only its job log goes.
+  await c.env.DB.batch([
+    c.env.DB.prepare("DELETE FROM evaluator_jobs WHERE evaluator_id = ?").bind(row.id),
+    c.env.DB.prepare("DELETE FROM evaluators WHERE id = ? AND project_id = ?").bind(row.id, row.project_id),
+  ]);
+  return c.body(null, 204);
+});
+
 evalApi.post("/evaluators/:id/run", async (c) => {
   const row = await evaluatorById(c.env, projectOf(c), c.req.param("id"));
   const b = await c.req.json<Row>().catch(() => ({} as Row));
-  const summary = await runEvaluator(c.env, rowToEvaluator(row), judgeCallerFromEnv(c.env), { since: s(b.since) ?? undefined });
+  const since = isoOrUndefined(b.since, "since");
+  const summary = await runEvaluator(c.env, rowToEvaluator(row), judgeCallerFromEnv(c.env), { since });
   return c.json(summary);
 });
 

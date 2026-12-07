@@ -11,7 +11,9 @@
  *   GET  /v1/users              users seen in traces (search, rollups); /v1/users/:id
  *   GET  /v1/traces?search=…&searchType=content   full-text search over ids, names, input / output / metadata
  *   POST /v1/scores             create a score
- *   GET  /v1/scores
+ *   GET  /v1/scores             list (limit / offset)
+ *   DELETE /v1/traces/:id       trace + its observations and scores
+ *   DELETE /v1/scores/:id
  *   GET  /v1/metrics/daily      usage per day × model
  *   GET  /v1/environments       environments seen in the project's traces
  *
@@ -28,6 +30,8 @@ import {
   ProjectConflictError,
   ValidationError,
   dailyMetrics,
+  deleteScore,
+  deleteTrace,
   getSession,
   getTrace,
   insertScore,
@@ -54,7 +58,7 @@ export const tracingApi = new Hono<AppEnv>();
 
 export { isAdminRequest, requireToken, tokenFromAuthHeader } from "./auth.js";
 
-for (const path of ["/ingestion", "/otel/*", "/traces", "/traces/*", "/sessions", "/sessions/*", "/users", "/users/*", "/scores", "/metrics/daily", "/environments"]) {
+for (const path of ["/ingestion", "/otel/*", "/traces", "/traces/*", "/sessions", "/sessions/*", "/users", "/users/*", "/scores", "/scores/*", "/metrics/daily", "/environments"]) {
   tracingApi.use(path, requireProject);
 }
 
@@ -184,7 +188,10 @@ const EVENT_OBSERVATION_TYPE: Record<string, ObservationType | undefined> = {
   "observation-update": undefined,
 };
 
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
+
 export async function applyIngestionEvent(env: Env, projectId: string, ev: IngestionEvent): Promise<void> {
+  if (!isObject(ev)) throw new ValidationError("event must be a JSON object");
   const body = ev.body;
   if (!body || typeof body !== "object") throw new ValidationError("event body is required");
   const type = ev.type ?? "";
@@ -208,23 +215,26 @@ export async function applyIngestionEvent(env: Env, projectId: string, ev: Inges
 }
 
 const ingestionHandler = async (c: Context<AppEnv>) => {
-  let payload: { batch?: IngestionEvent[] };
+  let payload: { batch?: IngestionEvent[] } | null;
   try {
     payload = await c.req.json();
   } catch {
     return c.json({ error: "invalid JSON" }, 400);
   }
+  if (!isObject(payload)) return c.json({ error: "body must be a JSON object" }, 400);
   if (!Array.isArray(payload.batch)) return c.json({ error: "body.batch must be an array" }, 400);
   if (payload.batch.length > 1000) return c.json({ error: "batch too large (max 1000)" }, 413);
 
   // Traces first so observations attach to a named trace; scores last.
   const order = (t?: string) => (t === "trace-create" ? 0 : t === "score-create" ? 2 : 1);
-  const events = payload.batch.map((ev, i) => ({ ev, i })).sort((a, b) => order(a.ev.type) - order(b.ev.type));
+  // A null or non-object item is reported on its own; the rest of the batch still applies.
+  const typeOf = (ev: unknown) => (isObject(ev) && typeof ev.type === "string" ? ev.type : undefined);
+  const events = payload.batch.map((ev, i) => ({ ev, i })).sort((a, b) => order(typeOf(a.ev)) - order(typeOf(b.ev)));
 
   const successes: Array<{ id: string; status: number }> = [];
   const errors: Array<{ id: string; status: number; message: string }> = [];
   for (const { ev, i } of events) {
-    const id = ev.id ?? String(i);
+    const id = isObject(ev) && ev.id != null ? String(ev.id) : String(i);
     try {
       await applyIngestionEvent(c.env, projectOf(c), ev);
       successes.push({ id, status: 201 });
@@ -279,6 +289,10 @@ export const otlpTracesHandler: Handler<AppEnv> = async (c) => {
       : (JSON.parse(new TextDecoder().decode(bytes)) as OtlpTraceRequest);
   } catch (err) {
     return c.json({ error: isProtobuf ? `invalid OTLP protobuf: ${String(err)}` : "invalid JSON" }, 400);
+  }
+  if (!isObject(body)) return c.json({ error: "body must be a JSON object" }, 400);
+  if (body.resourceSpans !== undefined && !Array.isArray(body.resourceSpans)) {
+    return c.json({ error: "resourceSpans must be an array" }, 400);
   }
   const { traces, observations } = mapOtlpTraces(body);
   let rejected = 0;
@@ -392,6 +406,21 @@ tracingApi.get("/users/:id", async (c) => {
   return user ? c.json(user) : c.json({ error: "user not found" }, 404);
 });
 
+const deleteTraceHandler: Handler<AppEnv> = async (c) => {
+  const id = c.req.param("id") ?? "";
+  if (!(await deleteTrace(c.env, projectOf(c), id))) return c.json({ error: "not found" }, 404);
+  // Langfuse's DELETE /api/public/traces/:id answers 200 with a message; ours answers 204.
+  return c.req.path.startsWith("/api/public/") ? c.json({ message: "Trace deleted successfully" }, 200) : c.body(null, 204);
+};
+
+const deleteScoreHandler: Handler<AppEnv> = async (c) => {
+  if (!(await deleteScore(c.env, projectOf(c), c.req.param("id") ?? ""))) return c.json({ error: "not found" }, 404);
+  return c.body(null, 204);
+};
+
+tracingApi.delete("/traces/:id", deleteTraceHandler);
+tracingApi.delete("/scores/:id", deleteScoreHandler);
+
 tracingApi.get("/traces/:id", async (c) => {
   const trace = await getTrace(c.env, projectOf(c), c.req.param("id"));
   return trace ? c.json(trace) : c.json({ error: "not found" }, 404);
@@ -430,6 +459,7 @@ tracingApi.post("/scores", async (c) => {
   } catch {
     return c.json({ error: "invalid JSON" }, 400);
   }
+  if (!isObject(body)) return c.json({ error: "body must be a JSON object" }, 400);
   try {
     const id = await insertScore(c.env, projectOf(c), toScoreInput(body));
     return c.json({ id }, 201);
@@ -448,6 +478,7 @@ tracingApi.get("/scores", async (c) => {
     source: q.source,
     since: isoQuery(q.since),
     limit: intQuery(q.limit),
+    offset: intQuery(q.offset),
   });
   return c.json({ scores });
 });
@@ -465,3 +496,9 @@ tracingApi.get("/metrics/daily", async (c) => {
   const rows = await dailyMetrics(c.env, projectOf(c), { since: isoQuery(q.since), until: isoQuery(q.until), environment: q.environment });
   return c.json({ rows });
 });
+
+// Langfuse's public delete paths (DELETE /api/public/traces/:id, /api/public/scores/:id).
+langfuseCompatApi.use("/traces/*", requireProject);
+langfuseCompatApi.use("/scores/*", requireProject);
+langfuseCompatApi.delete("/traces/:id", deleteTraceHandler);
+langfuseCompatApi.delete("/scores/:id", deleteScoreHandler);

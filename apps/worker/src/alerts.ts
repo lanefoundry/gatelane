@@ -92,7 +92,7 @@ export async function alertValue(env: Env, r: Row, now: Date): Promise<number | 
   return typeof v === "number" && Number.isFinite(v) ? v : q.metrics[0]!.measure === "count" ? 0 : null;
 }
 
-function message(a: Alert, status: "firing" | "resolved" | "test", value: number | null, at: string) {
+function message(a: Alert, status: "firing" | "resolved" | "test", value: number | null, at: string, projectId: string) {
   const m = a.query.metrics[0]!;
   const what = `${m.aggregation}(${m.measure}) on ${a.query.view} over ${a.windowMinutes} min`;
   const v = value === null ? "no data" : String(Math.round(value * 1e6) / 1e6);
@@ -100,7 +100,7 @@ function message(a: Alert, status: "firing" | "resolved" | "test", value: number
   return {
     text: `${head} gatelane alert "${a.name}": ${what} = ${v} (threshold ${a.operator} ${a.threshold})`,
     payload: {
-      type: `alert.${status}`, alert: { id: a.id, name: a.name }, status, value, threshold: a.threshold,
+      type: `alert.${status}`, projectId, alert: { id: a.id, name: a.name }, status, value, threshold: a.threshold,
       operator: a.operator, windowMinutes: a.windowMinutes, query: a.query, evaluatedAt: at,
     },
   };
@@ -108,7 +108,7 @@ function message(a: Alert, status: "firing" | "resolved" | "test", value: number
 
 async function deliver(env: Env, r: Row, status: "firing" | "resolved" | "test", value: number | null, at: string) {
   const a = toAlert(r);
-  const { text, payload } = message(a, status, value, at);
+  const { text, payload } = message(a, status, value, at, String(r.project_id ?? "default"));
   const base = Number(env.GATELANE_WEBHOOK_BACKOFF_MS ?? 1000);
   let attempts = 0;
   let httpStatus: number | null = null;

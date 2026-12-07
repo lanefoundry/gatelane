@@ -126,7 +126,7 @@ export function MetricsPage() {
           <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 16 }}>
             <Stat label="Generations" value={fmtInt(totals.count)} />
             <Stat label="Tokens" value={fmtInt(totals.tokens)} />
-            <Stat label="Cost" value={totals.cost ? `$${totals.cost.toFixed(2)}` : "-"} />
+            <Stat label="Cost" value={fmtUsd(totals.cost)} />
             <Stat label="Generation error rate" value={totals.count ? `${((totals.errors / totals.count) * 100).toFixed(1)}%` : "-"} />
           </div>
           {rows.length === 0 ? (
@@ -134,7 +134,7 @@ export function MetricsPage() {
           ) : view === "charts" ? (
             <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(480px, 1fr))", gap: 16 }}>
               <div style={card}>
-                <LineChart title="Cost (USD)" xs={xs} format={(v) => `$${v < 1 ? v.toFixed(3) : v.toFixed(2)}`}
+                <LineChart title="Cost (USD)" xs={xs} format={(v) => (v ? fmtUsd(v) : "$0")}
                   series={buildSeries(rows, xs, assign, (r) => r.costUsd, "sum", true)} />
               </div>
               <div style={card}>

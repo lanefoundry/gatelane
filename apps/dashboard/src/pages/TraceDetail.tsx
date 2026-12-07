@@ -3,8 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { Layout } from "../components/Layout";
 import { ScoreForm, ScoreList } from "../components/ScoreForm";
 import { TraceActions } from "../components/TraceActions";
-import { PageState, Payload, Pill, card, fmtInt, fmtMs, fmtTime, fmtUsd, sectionTitle } from "../components/format";
-import { getTrace, type Observation, type ObservationNode, type TraceDetail } from "../lib/api";
+import { PageState, Payload, Pill, card, fmtInt, fmtMs, fmtTime, fmtUsd, sectionTitle, traceLatencyMs } from "../components/format";
+import { ApiError, getProject, getTrace, type Observation, type ObservationNode, type TraceDetail } from "../lib/api";
 
 const TYPE_TONE: Record<string, "blue" | "amber" | "gray"> = {
   generation: "blue",
@@ -139,7 +139,9 @@ export function TraceDetailPage({ id }: { id: string }) {
   const { data: trace, isLoading, error } = useQuery({
     queryKey: ["trace", id],
     queryFn: () => getTrace(id),
+    retry: (n, err) => !(err instanceof ApiError && err.status === 404) && n < 1,
   });
+  const notFound = error instanceof ApiError && error.status === 404;
   const [selected, setSelected] = useState<string | null>(null);
   const range = useMemo(() => timeRange(trace?.observations ?? []), [trace]);
   const selectedObs = trace?.observations.find((o) => o.id === selected) ?? null;
@@ -156,7 +158,13 @@ export function TraceDetailPage({ id }: { id: string }) {
   return (
     <Layout current="#traces">
       <a href="#traces" style={{ color: "#2563eb", fontSize: 13 }}>← Traces</a>
-      <PageState isLoading={isLoading} error={error} />
+      {notFound ? (
+        <p style={{ color: "#dc2626" }}>
+          Trace not found in project “{getProject() || "default"}”. It may belong to another project — switch project in the sidebar.
+        </p>
+      ) : (
+        <PageState isLoading={isLoading} error={error} />
+      )}
       {trace && (
         <>
           <h1 style={{ fontSize: 22, fontWeight: 700, margin: "8px 0 4px" }}>{trace.name ?? "(unnamed trace)"}</h1>
@@ -165,7 +173,7 @@ export function TraceDetailPage({ id }: { id: string }) {
 
           <div style={{ ...card, display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(150px, 1fr))", gap: 12, marginBottom: 16 }}>
             <Field label="Time">{fmtTime(trace.timestamp)}</Field>
-            <Field label="Latency">{fmtMs(range.span > 1 ? range.span : null)}</Field>
+            <Field label="Latency">{fmtMs(traceLatencyMs(trace.observations))}</Field>
             <Field label="Tokens (in → out)">{fmtInt(totals.tokensIn)} → {fmtInt(totals.tokensOut)}</Field>
             <Field label="Cost">{fmtUsd(totals.cost)}</Field>
             <Field label="User">{trace.userId ?? "-"}</Field>
