@@ -11,7 +11,7 @@
  */
 import type { Level, ObservationInput, ObservationType, TraceInput } from "./tracing-store.js";
 import { USAGE_ATTRIBUTE_KEYS, finalizeUsage, normalizeCost, usageFromOtelAttributes } from "./usage.js";
-import { OBSERVATION_TYPES } from "./tracing-store.js";
+import { LEVELS, OBSERVATION_TYPES } from "./tracing-store.js";
 
 // --- OTLP JSON shapes (subset) ----------------------------------------------
 
@@ -269,13 +269,15 @@ export function mapOtlpTraces(body: OtlpTraceRequest): OtlpMapResult {
     traces.set(t.id, merged);
   };
 
-  for (const rs of body.resourceSpans ?? []) {
+  const isObj = (v: unknown): boolean => !!v && typeof v === "object";
+  const list = <T>(v: T[] | undefined): T[] => (Array.isArray(v) ? v.filter(isObj) : []);
+  for (const rs of list(body?.resourceSpans)) {
     const resource = attrsToObject(rs.resource?.attributes);
     const resEnv = str(first(resource, ["langfuse.environment", "deployment.environment.name", "deployment.environment"]));
     const resRelease = str(first(resource, ["langfuse.release", "service.version"]));
 
-    for (const ss of rs.scopeSpans ?? []) {
-      for (const span of ss.spans ?? []) {
+    for (const ss of list(rs.scopeSpans)) {
+      for (const span of list(ss.spans)) {
         const traceId = normalizeId(span.traceId);
         const spanId = normalizeId(span.spanId);
         if (!traceId || !spanId) continue;
@@ -294,7 +296,9 @@ export function mapOtlpTraces(body: OtlpTraceRequest): OtlpMapResult {
 
         const statusCode = span.status?.code;
         const isError = statusCode === 2 || statusCode === "STATUS_CODE_ERROR";
-        const explicitLevel = str(attrs["langfuse.observation.level"]) as Level | undefined;
+        // An unknown level attribute falls back to the status-derived level instead of dropping the span.
+        const rawLevel = str(attrs["langfuse.observation.level"])?.toUpperCase() as Level | undefined;
+        const explicitLevel = rawLevel && LEVELS.includes(rawLevel) ? rawLevel : undefined;
 
         const modelParams =
           asObject(maybeJson(attrs["langfuse.observation.model.parameters"])) ??

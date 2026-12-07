@@ -26,11 +26,13 @@ export const OBSERVATION_TYPES: ReadonlyArray<ObservationType> = [
 ];
 
 export type Level = "DEBUG" | "DEFAULT" | "WARNING" | "ERROR";
+export const LEVELS: ReadonlyArray<Level> = ["DEBUG", "DEFAULT", "WARNING", "ERROR"];
 export type ScoreDataType = "NUMERIC" | "CATEGORICAL" | "BOOLEAN" | "TEXT" | "CORRECTION";
 export const SCORE_DATA_TYPES: ReadonlyArray<ScoreDataType> = ["NUMERIC", "CATEGORICAL", "BOOLEAN", "TEXT", "CORRECTION"];
 /** TEXT scores hold 1–500 characters (Langfuse limit). */
 export const TEXT_SCORE_MAX = 500;
 export type ScoreSource = "API" | "EVAL" | "ANNOTATION";
+export const SCORE_SOURCES: ReadonlyArray<ScoreSource> = ["API", "EVAL", "ANNOTATION"];
 
 export interface TraceInput {
   id: string;
@@ -203,6 +205,9 @@ export async function ensureTrace(env: Env, projectId: string, traceId: string, 
 }
 
 export async function upsertObservation(env: Env, projectId: string, o: ObservationInput): Promise<void> {
+  if (o.level != null && !LEVELS.includes(o.level)) {
+    throw new ValidationError(`level must be one of: ${LEVELS.join(", ")}`);
+  }
   const ts = nowIso();
   await ensureTrace(env, projectId, o.traceId, o.startTime ?? ts);
 
@@ -281,6 +286,9 @@ export async function normalizeScore(
   if (!s.traceId && !s.sessionId) {
     throw new ValidationError("score needs traceId or sessionId");
   }
+  if (s.source != null && !SCORE_SOURCES.includes(s.source)) {
+    throw new ValidationError(`source must be one of: ${SCORE_SOURCES.join(", ")}`);
+  }
   let value: number | null = null;
   let stringValue: string | null = null;
   // With a config, an omitted dataType comes from the config (as in Langfuse).
@@ -324,6 +332,8 @@ export async function normalizeScore(
 
   if (cfg) {
     if (cfg.archived) throw new ValidationError(`score config "${cfg.name}" is archived`);
+    // Langfuse: "Score Name: Must equal the config's name".
+    if (cfg.name !== s.name) throw new ValidationError(`score name "${s.name}" does not match score config name "${cfg.name}"`);
     if (cfg.data_type !== dataType) throw new ValidationError(`score config "${cfg.name}" expects ${cfg.data_type}, got ${dataType}`);
     if (dataType === "NUMERIC") {
       if (cfg.min_value != null && (value as number) < Number(cfg.min_value)) throw new ValidationError(`value below min ${cfg.min_value}`);
@@ -672,7 +682,7 @@ export async function getSession(env: Env, projectId: string, id: string): Promi
 export async function listScores(
   env: Env,
   projectId: string,
-  f: { traceId?: string; name?: string; source?: string; since?: string; limit?: number },
+  f: { traceId?: string; name?: string; source?: string; since?: string; limit?: number; offset?: number },
 ): Promise<Record<string, unknown>[]> {
   const clauses: string[] = ["project_id = ?"];
   const params: unknown[] = [projectId];
@@ -683,11 +693,29 @@ export async function listScores(
   const where = `WHERE ${clauses.join(" AND ")}`;
   const limit = Math.min(Math.max(f.limit ?? 100, 1), 1000);
   const { results } = await env.DB.prepare(
-    `SELECT * FROM scores ${where} ORDER BY timestamp DESC LIMIT ?`,
+    `SELECT * FROM scores ${where} ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?`,
   )
-    .bind(...params, limit)
+    .bind(...params, limit, Math.max(f.offset ?? 0, 0))
     .all<Row>();
   return results.map(rowToScore);
+}
+
+/** Delete a trace with its observations and scores. False when the project has no such trace. */
+export async function deleteTrace(env: Env, projectId: string, id: string): Promise<boolean> {
+  const row = await env.DB.prepare("SELECT id FROM traces WHERE id = ? AND project_id = ?").bind(id, projectId).first<Row>();
+  if (!row) return false;
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM scores WHERE trace_id = ? AND project_id = ?").bind(id, projectId),
+    env.DB.prepare("DELETE FROM observations WHERE trace_id = ? AND project_id = ?").bind(id, projectId),
+    env.DB.prepare("DELETE FROM traces WHERE id = ? AND project_id = ?").bind(id, projectId),
+  ]);
+  return true;
+}
+
+/** Delete one score. False when the project has no such score. */
+export async function deleteScore(env: Env, projectId: string, id: string): Promise<boolean> {
+  const r = await env.DB.prepare("DELETE FROM scores WHERE id = ? AND project_id = ?").bind(id, projectId).run();
+  return (r.meta.changes ?? 0) > 0;
 }
 
 /** Daily usage per model over generations (observations with a model). */
