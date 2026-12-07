@@ -81,3 +81,30 @@
 - `docs/plans/multi-project.md` 進度與本檔尚未 commit。
 
 詳細重現步驟：`docs/reports/2026-12-07-e2e/`（report-tracing／prompts／eval／ui.md，彙整在 summary.md）。
+
+## 8. 12-07 修復進度
+
+### gatelane（PR #29，已合併、已部署，線上重測通過）
+
+| P0 | 修法 | 線上重測 |
+|---|---|---|
+| 1 未驗證路由 | 10 條 GET 加 `requireToken` | 6 條路由：匿名 401、專案 key 403、admin 200 |
+| 2 並發覆寫 | trace／observation 改單一 `INSERT … ON CONFLICT DO UPDATE`，SQL 內合併 metadata 與 tags；後到的 usage 會重算成本 | SDK `flushAt: 1` 3 次：output、metadata、名稱、span 結束時間都保留 |
+| 3 evaluator 白屏 | 驗證 filter、舊資料寬鬆讀取；dashboard 加 ErrorBoundary | 字串 tags 回 400；舊的 3 筆讀成 `["ab"]` |
+| 4 受保護標籤 | 以標籤刪除時檢查該版本所有標籤 | 用 staging、latest、version 刪都 403，admin 可刪 |
+
+新增測試 `tests/integration/worker-e2e-fixes.test.ts`（對舊程式碼 6/7 失敗）；測試用 D1 加 `jitterMs` 讓並發請求真的交錯。順手修了兩個不穩定的既有測試。
+
+### 更正：nobodyclimb 沒有回答的原因
+
+第 5 節說「nobodyclimb 沒有回答 = P0-2」，只對一半。gatelane 修好後新 trace 仍沒有回答，實際原因有三個，其中兩個在 nobodyclimb：
+
+1. gatelane 並發覆寫（PR #29 已修）。
+2. nobodyclimb 目前跑 agent 模式，只有舊的 pipeline 路徑會 `trace.update({ output })`，agent 分支沒有。→ nobodyclimb PR #454：agent 分支補上回答與 `latency_ms` 等 metadata；`logGeneration` 補起訖時間。
+3. judge 是回應後的背景工作，原本的 flush 在它結束前就跑了，judge 的結束時間永遠沒送出。→ nobodyclimb PR #455：最後一次 flush 等背景工作結束。
+
+#454、#455 已合併到 develop、部署 preview。preview 實測：trace 有回答與 metadata（延遲 20.8 秒、2 輪、1 次工具呼叫），每個 generation 有延遲與成本，judge span 有結束時間。驗證時在 preview D1 重設過測試帳號每日額度兩次。
+
+nobodyclimb 的 judge 結果只寫在 span output，沒有送成 Langfuse score，所以 gatelane 上沒有分數；這是 nobodyclimb 的設計，不是錯誤。
+
+**尚未上正式站**：#452–#455 都在 develop，需要一個 develop → main 的「merge to prod」PR。

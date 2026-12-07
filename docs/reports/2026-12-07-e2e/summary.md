@@ -2,7 +2,7 @@
 總計：tracing 243（201/41/1）、prompts 272（244/26/2）、eval 161（127/23/2/9 N/A）、UI 78（66/12/0）
 報告：report-tracing.md / report-prompts.md / report-eval.md / report-ui.md
 
-## P0 安全 / 資料正確性
+## P0 安全 / 資料正確性（全部已修：gatelane PR #29，2026-12-07 部署並線上重測通過）
 1. 未驗證可讀：/v1/captures, datasets, replay-runs, promotions, audit-log, canaries（含 /:id）— replay-api.ts, canary-api.ts:42-75
 2. 並發 ingestion 覆蓋欄位（trace output/metadata/name/user、observation model/usage/cost/endTime、startTime 變 server time）— tracing-store.ts upsertTrace/upsertObservation
 3. evaluator filter.tags 為字串 → Evaluators 頁整個 app 白屏（無 error boundary）— eval-api.ts:504-510, Evaluators.tsx:175
