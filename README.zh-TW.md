@@ -75,7 +75,7 @@ Worker 同時也是一個 LLM 可觀測性與評估後端，使用 Langfuse 的�
 | 分數 | 數值、類別、布林、文字和修正（correction）分數，可掛在追蹤、observation 和 session 上；由 score config 驗證。 |
 | 線上 LLM-as-judge | evaluator 依條件篩選並抽樣新的追蹤或 observation，以 cron 評分；也可以隨時回補（backfill）。 |
 | 人工標註 | 針對追蹤、observation 和 session 的標註佇列。 |
-| 評估資料集 | 從追蹤建立可編輯的資料集；凍結後成為以內容雜湊標識的資料集，給 `gatelane gate` 使用。 |
+| 評估資料集 | 從追蹤建立可編輯的資料集；凍結後成為以內容雜湊標識的資料集，給 `gatelane gate` 使用。提供 Langfuse dataset API（`/api/public/v2/datasets`、`/api/public/dataset-items`）。Dataset run：用某個版本的應用跑過所有項目，再以 `POST /api/public/dataset-run-items`（`runName`、`datasetItemId`、`traceId`）把每個 trace 連到項目；資料集頁面依項目數、平均延遲、總成本與各分數平均比較各次 run，並可挑兩次 run 逐項對照。 |
 | Prompt 管理 | 不可變的版本、部署 label（`production`、`latest`，或自訂）、受保護的 label、prompt 引用（`@@@langfusePrompt:…@@@`），以及每個版本的用量、延遲、成本與分數。prompt 變更時觸發 webhook 或 GitHub `repository_dispatch`。Langfuse prompt API 在 `/api/public/v2/prompts` 與 `/api/public/v3/prompts`。 |
 | Playground | 載入某個 prompt 版本或某次追蹤的 generation，編輯後最多並排執行四個 variant，可另存為新的 prompt 版本。支援 LLM connections（OpenAI 相容、Anthropic、Gemini，API key 加密存放）、tool calling、structured output、streaming，執行可記錄成 trace。 |
 
@@ -534,6 +534,8 @@ pnpm verify:pack      # 把這些 tarball 裝進臨時專案並實際使用它�
 | GET / POST / PATCH | `/v1/evaluators`, `POST /v1/evaluators/:id/run`, `GET /v1/evaluators/:id/jobs` | 線上 LLM-as-judge evaluator、回補、job |
 | GET / POST | `/v1/annotation-queues`, `/v1/annotation-queues/:id/items`, `POST …/next`, `POST …/items/:itemId/complete` | 標註佇列 |
 | GET / POST / PATCH | `/v1/eval-datasets`, `/v1/eval-datasets/:name/items`, `POST …/freeze` | 可編輯的評估資料集 |
+| GET / DELETE | `/v1/eval-datasets/:name/runs`, `…/runs/compare?runs=a,b`, `DELETE …/runs/:run` | Dataset run 與彙總數據；逐項比較 |
+| GET / POST / DELETE | `/api/public/v2/datasets[/:name]`, `/api/public/dataset-items[/:id]`, `/api/public/dataset-run-items`, `/api/public/datasets/:name/runs[/:run]` | Langfuse dataset、item 與 dataset run API |
 | GET / POST / DELETE | `/v1/model-prices` | 自訂模型價格（input、output，可選 cache read / cache write，USD / 1M tokens） |
 
 Prompt 與 playground（prompt 路由也在 `/api/public/v2` 下提供）：

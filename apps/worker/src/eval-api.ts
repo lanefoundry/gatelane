@@ -9,6 +9,9 @@
  *   POST            /v1/eval-datasets/:name/items        add item (or copy from a trace / observation); an existing id is updated
  *   PATCH           /v1/eval-datasets/:name/items/:id    edit or archive an item
  *   POST            /v1/eval-datasets/:name/freeze       → immutable `datasets` row for the gate
+ *   GET             /v1/eval-datasets/:name/runs         runs with item count, avg latency, total cost, avg per score
+ *   GET             /v1/eval-datasets/:name/runs/compare?runs=a,b   aggregates + per-item side by side
+ *   DELETE          /v1/eval-datasets/:name/runs/:run    delete a run and its items
  *   GET|POST        /v1/score-configs
  *   PATCH           /v1/score-configs/:id                archive / unarchive
  *   GET|POST        /v1/annotation-queues
@@ -27,7 +30,9 @@ import { Hono } from "hono";
 import type { Env } from "./types.js";
 import { s, toScoreInput } from "./tracing-api.js";
 import { isAdminRequest, projectOf, requireProject, type AppEnv } from "./auth.js";
-import { OBSERVATION_TYPES, ValidationError, getTrace, insertScore, normalizeScore, rowToObservation } from "./tracing-store.js";
+import { OBSERVATION_TYPES, ValidationError, insertScore, normalizeScore } from "./tracing-store.js";
+import { Conflict, NotFound, datasetByName, json, rowToItem, toJson, traceOfObservation, upsertDatasetItem, type Row } from "./eval-datasets-store.js";
+import { compareRuns, deleteRun, deleteRunsStatements, listRunsWithStats } from "./dataset-runs.js";
 import { EVALUATOR_TARGETS, JUDGE_SCORE_TYPES, evaluatorFilterError, REPLY_FORMATS, rowToEvaluator, runEvaluatorWithJudge } from "./online-eval.js";
 import { modelsFor } from "./llm-connections.js";
 import { EncryptionUnavailable } from "./secrets.js";
@@ -41,12 +46,6 @@ for (const path of [
   evalApi.use(path, requireProject);
 }
 
-type Row = Record<string, unknown>;
-const json = (v: unknown, fallback: unknown = null) => {
-  if (typeof v !== "string") return v ?? fallback;
-  try { return JSON.parse(v); } catch { return v; }
-};
-const toJson = (v: unknown) => (v === undefined || v === null ? null : JSON.stringify(v));
 const now = () => new Date().toISOString();
 /** An ISO / RFC 3339 timestamp normalised to UTC (`…Z`); undefined when absent. */
 const isoOrUndefined = (v: unknown, field: string): string | undefined => {
@@ -110,30 +109,9 @@ evalApi.delete("/model-prices/:id", async (c) => {
 
 // --- editable datasets ---------------------------------------------------------
 
-function rowToItem(r: Row) {
-  return {
-    id: r.id,
-    datasetId: r.dataset_id,
-    input: json(r.input),
-    expectedOutput: json(r.expected_output),
-    metadata: json(r.metadata, {}),
-    sourceTraceId: r.source_trace_id ?? null,
-    sourceObservationId: r.source_observation_id ?? null,
-    status: r.status,
-    createdAt: r.created_at,
-    updatedAt: r.updated_at,
-  };
-}
-
-async function datasetByName(env: Env, projectId: string, name: string): Promise<Row> {
-  const ds = await env.DB.prepare("SELECT * FROM eval_datasets WHERE project_id = ? AND name = ?").bind(projectId, name).first<Row>();
-  if (!ds) throw new NotFound(`dataset "${name}" not found`);
-  return ds;
-}
-
-class NotFound extends Error {}
 evalApi.onError((err, c) => {
   if (err instanceof NotFound) return c.json({ error: err.message }, 404);
+  if (err instanceof Conflict) return c.json({ error: err.message }, 409);
   if (err instanceof ValidationError) return c.json({ error: err.message }, 400);
   if (err instanceof EncryptionUnavailable) return c.json({ error: err.message }, 503);
   if (err instanceof SyntaxError) return c.json({ error: "invalid JSON" }, 400);
@@ -177,8 +155,9 @@ evalApi.get("/eval-datasets/:name", async (c) => {
 
 evalApi.delete("/eval-datasets/:name", async (c) => {
   const ds = await datasetByName(c.env, projectOf(c), c.req.param("name"));
-  // Items first: they reference the dataset.
+  // Run items, runs and items first: they reference the dataset.
   await c.env.DB.batch([
+    ...deleteRunsStatements(c.env, ds),
     c.env.DB.prepare("DELETE FROM eval_dataset_items WHERE dataset_id = ? AND project_id = ?").bind(ds.id, ds.project_id),
     c.env.DB.prepare("DELETE FROM eval_datasets WHERE id = ? AND project_id = ?").bind(ds.id, ds.project_id),
   ]);
@@ -187,64 +166,9 @@ evalApi.delete("/eval-datasets/:name", async (c) => {
 
 evalApi.post("/eval-datasets/:name/items", async (c) => {
   const ds = await datasetByName(c.env, projectOf(c), c.req.param("name"));
-  const b = await c.req.json<Row>();
-  let input = b.input;
-  let expected = b.expectedOutput;
-  const sourceTraceId = s(b.sourceTraceId) ?? null;
-  const sourceObservationId = s(b.sourceObservationId) ?? null;
-
-  // Copying from production: the observation's (or trace's) input becomes the
-  // item input, and its output the expected output, unless given explicitly.
-  if (sourceObservationId) {
-    const row = await c.env.DB.prepare("SELECT * FROM observations WHERE id = ? AND project_id = ?").bind(sourceObservationId, projectOf(c)).first<Row>();
-    if (!row) throw new NotFound(`observation "${sourceObservationId}" not found`);
-    const o = rowToObservation(row);
-    input ??= o.input;
-    expected ??= o.output;
-  } else if (sourceTraceId) {
-    const t = await getTrace(c.env, projectOf(c), sourceTraceId);
-    if (!t) throw new NotFound(`trace "${sourceTraceId}" not found`);
-    input ??= t.input;
-    expected ??= t.output;
-  }
-  if (input === undefined || input === null) throw new ValidationError("input is required (or a source with input)");
-
-  // Langfuse createDatasetItem semantics: an id that already exists in this
-  // dataset is updated in place (status kept unless given). Ids are unique per
-  // project, so another project's item with the same id is never seen.
-  const id = s(b.id) ?? crypto.randomUUID();
-  const projectId = projectOf(c);
-  const existing = s(b.id)
-    ? await c.env.DB.prepare("SELECT dataset_id, status FROM eval_dataset_items WHERE id = ? AND project_id = ?").bind(id, projectId).first<Row>()
-    : null;
-  if (existing && existing.dataset_id !== ds.id) {
-    return c.json({ error: `item "${id}" already belongs to another dataset in this project` }, 409);
-  }
-  let status = existing ? String(existing.status) : "ACTIVE";
-  if (b.status !== undefined) {
-    status = String(b.status).toUpperCase();
-    if (status !== "ACTIVE" && status !== "ARCHIVED") throw new ValidationError("status must be ACTIVE or ARCHIVED");
-  }
-  const ts = now();
-  const traceId = sourceTraceId ?? (sourceObservationId ? await traceOfObservation(c.env, projectId, sourceObservationId) : null);
-  await c.env.DB.prepare(
-    `INSERT INTO eval_dataset_items (id, project_id, dataset_id, input, expected_output, metadata, source_trace_id, source_observation_id, status, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT (project_id, id) DO UPDATE SET
-       input = excluded.input, expected_output = excluded.expected_output, metadata = excluded.metadata,
-       source_trace_id = excluded.source_trace_id, source_observation_id = excluded.source_observation_id,
-       status = excluded.status, updated_at = excluded.updated_at
-     WHERE eval_dataset_items.dataset_id = excluded.dataset_id`,
-  ).bind(id, projectId, ds.id, toJson(input), toJson(expected), JSON.stringify(b.metadata ?? {}),
-    traceId, sourceObservationId, status, ts, ts).run();
-  await c.env.DB.prepare("UPDATE eval_datasets SET updated_at = ? WHERE id = ?").bind(ts, ds.id).run();
-  return c.json({ id }, existing ? 200 : 201);
+  const { id, created } = await upsertDatasetItem(c.env, projectOf(c), ds, await c.req.json<Row>());
+  return c.json({ id }, created ? 201 : 200);
 });
-
-async function traceOfObservation(env: Env, projectId: string, observationId: string): Promise<string | null> {
-  const r = await env.DB.prepare("SELECT trace_id FROM observations WHERE id = ? AND project_id = ?").bind(observationId, projectId).first<Row>();
-  return (r?.trace_id as string | undefined) ?? null;
-}
 
 evalApi.patch("/eval-datasets/:name/items/:id", async (c) => {
   const ds = await datasetByName(c.env, projectOf(c), c.req.param("name"));
@@ -309,6 +233,24 @@ evalApi.post("/eval-datasets/:name/freeze", async (c) => {
      VALUES (?, ?, ?, 'prod', ?, ?, ?, ?, ?)`,
   ).bind(id, ds.name, ds.description, `eval-dataset:${ds.name}`, contentHash, items.length, frozenAt, JSON.stringify(items)).run();
   return c.json({ id, contentHash, itemCount: items.length, reused: false }, 201);
+});
+
+// --- dataset runs (created through POST /api/public/dataset-run-items) -----------------
+
+evalApi.get("/eval-datasets/:name/runs", async (c) => {
+  const ds = await datasetByName(c.env, projectOf(c), c.req.param("name"));
+  return c.json({ runs: await listRunsWithStats(c.env, projectOf(c), ds) });
+});
+
+evalApi.get("/eval-datasets/:name/runs/compare", async (c) => {
+  const ds = await datasetByName(c.env, projectOf(c), c.req.param("name"));
+  return c.json(await compareRuns(c.env, projectOf(c), ds, (c.req.query("runs") ?? "").split(",")));
+});
+
+evalApi.delete("/eval-datasets/:name/runs/:run", async (c) => {
+  const ds = await datasetByName(c.env, projectOf(c), c.req.param("name"));
+  await deleteRun(c.env, projectOf(c), ds, c.req.param("run"));
+  return c.body(null, 204);
 });
 
 // --- score configs -------------------------------------------------------------

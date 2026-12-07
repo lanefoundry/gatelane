@@ -75,7 +75,7 @@ The Worker also runs an LLM observability and eval backend that speaks Langfuse'
 | Scores | Numeric, categorical, boolean, text and correction scores on traces, observations and sessions; score configs validate them. |
 | Online LLM-as-judge | Evaluators filter and sample new traces or observations and score them on a cron; backfill on demand. |
 | Human annotation | Annotation queues over traces, observations and sessions. |
-| Eval datasets | Editable datasets built from traces; freeze one into a content-hashed dataset for `gatelane gate`. |
+| Eval datasets | Editable datasets built from traces; freeze one into a content-hashed dataset for `gatelane gate`. Langfuse dataset API (`/api/public/v2/datasets`, `/api/public/dataset-items`). Dataset runs: run a version of your app over the items and link each trace with `POST /api/public/dataset-run-items` (`runName`, `datasetItemId`, `traceId`); the dataset page compares runs by item count, average latency, total cost and average score, and shows two runs item by item. |
 | Prompt management | Immutable versions, deployment labels (`production`, `latest`, your own), protected labels, prompt references (`@@@langfusePrompt:…@@@`), per-version usage, latency, cost and scores. Webhooks and GitHub `repository_dispatch` on prompt changes. Langfuse prompt API at `/api/public/v2/prompts` and `/api/public/v3/prompts`. |
 | Playground | Load a prompt version or a traced generation, edit, run up to four variants side by side, save as a new prompt version. LLM connections (OpenAI-compatible, Anthropic, Gemini; keys encrypted), tool calling, structured output, streaming, runs recorded as traces. |
 
@@ -599,6 +599,8 @@ Evals:
 | GET / POST / PATCH | `/v1/evaluators`, `POST /v1/evaluators/:id/run`, `GET /v1/evaluators/:id/jobs` | Online LLM-as-judge evaluators, backfill, jobs |
 | GET / POST | `/v1/annotation-queues`, `/v1/annotation-queues/:id/items`, `POST …/next`, `POST …/items/:itemId/complete` | Annotation queues |
 | GET / POST / PATCH | `/v1/eval-datasets`, `/v1/eval-datasets/:name/items`, `POST …/freeze` | Editable eval datasets |
+| GET / DELETE | `/v1/eval-datasets/:name/runs`, `…/runs/compare?runs=a,b`, `DELETE …/runs/:run` | Dataset runs with aggregates; per-item comparison |
+| GET / POST / DELETE | `/api/public/v2/datasets[/:name]`, `/api/public/dataset-items[/:id]`, `/api/public/dataset-run-items`, `/api/public/datasets/:name/runs[/:run]` | Langfuse dataset, item and dataset-run API |
 | GET / POST / DELETE | `/v1/model-prices` | Custom model prices (input, output, optional cache read / cache write, USD per 1M tokens) |
 
 Prompts and playground (the prompt routes are also served at `/api/public/v2`):
