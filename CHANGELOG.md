@@ -13,6 +13,12 @@ stamps it into every `package.json` and into the Python `pyproject.toml`.
 ## [Unreleased]
 
 ### Added
+- Worker: dataset runs. Langfuse-compatible `/api/public/v2/datasets`,
+  `/api/public/dataset-items` and `/api/public/dataset-run-items` (a run item may
+  arrive before its trace), run lists and a run comparison endpoint
+  (`/v1/eval-datasets/:name/runs[/compare]`); migration 0020.
+- Dashboard: dataset Runs section with per-run latency, cost and score averages
+  and a side-by-side comparison of two runs.
 - Worker: evaluators can judge with Workers AI (`GATELANE_JUDGE_PROVIDER=workers-ai`
   plus an `[ai]` binding, model via `GATELANE_JUDGE_MODEL`) or with one of their
   project's own LLM connections (`judgeProvider` on the evaluator, migration 0019).
