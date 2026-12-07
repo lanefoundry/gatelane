@@ -142,3 +142,22 @@ nobodyclimb 的 judge 結果只寫在 span output，沒有送成 Langfuse score�
 - 驗證：本分支程式送 smoke trace 讀回正確（`environment=smoke`）；dev 容器已用新版重建。dev 的 AI 端點需登入，尚無真實 trace，待自然流量或每日 insight 排程（01:00 UTC）。
 - 正式站：release PR #372（dev → main）已合併部署，容器 healthy、`/api/v1/health` 200。真實 trace 待使用者流量或每日 insight 排程產生後確認。
 
+
+## 9. 12-07 ～ 12-08 後續
+
+### daodao 改用 Cloudflare Workers AI（#373 → release #374，已上正式站）
+
+groq 的 `llama-3.1-8b-instant` 已下架（12-06 的每日 insight 全部 404）。比照 quidproquo 改用 `@cf/meta/llama-4-scout-17b-16e-instruct`：CD 注入 `CLOUDFLARE_ACCOUNT_ID` 與 API token，`INSIGHT__LLM_BACKEND=cloudflare`。backend 不知道價格時不送 cost，由 gatelane 依模型價格推算。正式站在 admin playground 預覽一次：tokens 1357／165、成本約 $0.0005、延遲 5.5 秒，不含內容。已知：admin playground 的 Chat 模型在後台全是停用狀態。
+
+### nobodyclimb 正式站修正
+
+- **generation 延遲 0ms**（#457 → #458）：每個模型呼叫前記開始時間傳給 `logGeneration`。正式站重測：tool-selection 3.6 秒、rag 14.2 秒、judge 1.4 秒。重測前重設正式站測試帳號額度一次（只改該帳號）。
+- **text-to-sql 408**（#459，已合併 develop，未上正式站）：「龍洞有哪些適合新手的路線？」被 regex 導到 text-to-sql，組答案的模型呼叫沒有 timeout，觸發 40 秒總時限（`ai_query_logs` 有一筆 `pipeline_timeout`）。改為組答案逾時改用格式化結果，並加步驟層級保底 timeout。regex 路由誤判未改，另議。
+
+### gatelane P2（PR #35，已合併、已部署）
+
+三條並行修正（tracing、eval／admin、dashboard）合併成一個 PR。migration 0018 把 dataset item id 改為專案內唯一，先用線上 D1 匯出演練（6 筆保留、無外鍵違反）再套用。正式站重測：null body 400、壞的 level 單筆 400 其餘照存、scores offset、價格日期驗證、admin token 可用 capture、無 token 401、刪除 trace 後 404、跨專案刪除 404。
+
+### 測試資料
+
+依指示先不清除。
