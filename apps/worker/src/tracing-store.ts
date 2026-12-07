@@ -283,17 +283,23 @@ export async function normalizeScore(
   }
   let value: number | null = null;
   let stringValue: string | null = null;
-  let dataType: ScoreDataType = s.dataType ?? "NUMERIC";
+  // With a config, an omitted dataType comes from the config (as in Langfuse).
+  const cfg = s.configId
+    ? await env.DB.prepare("SELECT * FROM score_configs WHERE id = ? AND project_id = ?").bind(s.configId, projectId).first<Row>()
+    : null;
+  if (s.configId && !cfg) throw new ValidationError(`score config "${s.configId}" not found`);
+  const declared = s.dataType ?? (cfg ? (cfg.data_type as ScoreDataType) : undefined);
+  let dataType: ScoreDataType = declared ?? "NUMERIC";
 
   if (!SCORE_DATA_TYPES.includes(dataType)) {
     throw new ValidationError(`dataType must be one of: ${SCORE_DATA_TYPES.join(", ")}`);
   }
   if (typeof s.value === "boolean") {
     value = s.value ? 1 : 0;
-    dataType = s.dataType ?? "BOOLEAN";
+    dataType = declared ?? "BOOLEAN";
   } else if (typeof s.value === "string") {
     stringValue = s.value;
-    dataType = s.dataType ?? "CATEGORICAL";
+    dataType = declared ?? "CATEGORICAL";
   } else if (typeof s.value === "number") {
     value = s.value;
   }
@@ -316,9 +322,7 @@ export async function normalizeScore(
     throw new ValidationError("CATEGORICAL score needs a string value");
   }
 
-  if (s.configId) {
-    const cfg = await env.DB.prepare("SELECT * FROM score_configs WHERE id = ? AND project_id = ?").bind(s.configId, projectId).first<Row>();
-    if (!cfg) throw new ValidationError(`score config "${s.configId}" not found`);
+  if (cfg) {
     if (cfg.archived) throw new ValidationError(`score config "${cfg.name}" is archived`);
     if (cfg.data_type !== dataType) throw new ValidationError(`score config "${cfg.name}" expects ${cfg.data_type}, got ${dataType}`);
     if (dataType === "NUMERIC") {

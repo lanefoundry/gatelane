@@ -15,7 +15,7 @@ import {
   type LLMCaller,
 } from "@lanefoundry/gatelane-engine/llm";
 import type { Env } from "./types.js";
-import { getTrace, insertScore, rowToObservation, type ScoreDataType } from "./tracing-store.js";
+import { ValidationError, getTrace, insertScore, rowToObservation, type ScoreDataType } from "./tracing-store.js";
 
 export interface EvaluatorFilter {
   /** Trace filters (apply to both targets; for observations, to the parent trace). */
@@ -153,7 +153,12 @@ export function sampleFraction(evaluatorId: string, traceId: string): number {
 
 /** Judge caller from the worker's GATELANE_JUDGE_* settings. */
 export function judgeCallerFromEnv(env: Env): LLMCaller {
-  const provider = (env.GATELANE_JUDGE_PROVIDER || "mock").toLowerCase();
+  // No silent mock: an unset provider would score every job with a fake reply and fail it
+  // with an error that hides the real cause. "mock" must be chosen explicitly (tests, demos).
+  if (!env.GATELANE_JUDGE_PROVIDER) {
+    throw new ValidationError("no judge configured: set GATELANE_JUDGE_PROVIDER (openai | anthropic) and GATELANE_JUDGE_API_KEY");
+  }
+  const provider = env.GATELANE_JUDGE_PROVIDER.toLowerCase();
   const model = env.GATELANE_JUDGE_MODEL || undefined;
   switch (provider) {
     case "openai":
@@ -449,7 +454,13 @@ async function loadSubject(env: Env, c: Candidate): Promise<Record<string, unkno
 export async function runOnlineEvaluators(env: Env, caller?: LLMCaller): Promise<RunSummary[]> {
   const { results } = await env.DB.prepare("SELECT * FROM evaluators WHERE enabled = 1").all<Row>();
   if (results.length === 0) return [];
-  const judge = caller ?? judgeCallerFromEnv(env);
+  let judge: LLMCaller;
+  try {
+    judge = caller ?? judgeCallerFromEnv(env);
+  } catch (err) {
+    console.warn("online evaluators skipped:", err instanceof Error ? err.message : err);
+    return [];
+  }
   const out: RunSummary[] = [];
   for (const r of results) out.push(await runEvaluator(env, rowToEvaluator(r), judge));
   return out;

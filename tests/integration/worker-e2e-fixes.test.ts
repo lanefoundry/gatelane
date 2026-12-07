@@ -160,3 +160,88 @@ describe("protected prompt labels", () => {
     expect((await call("DELETE", "/v1/prompts/p?label=staging", admin, undefined, project)).status).toBe(204);
   });
 });
+
+describe("timestamps with a UTC offset", () => {
+  it("are stored as UTC so time filters find them", async () => {
+    const key = await projectKey("alpha");
+    await ingest(key, { id: "c", type: "trace-create", body: { id: "t", name: "ask", timestamp: "2026-12-01T10:00:00+08:00" } });
+    const t = (await call("GET", "/v1/traces/t", key)).json;
+    expect(t.timestamp).toBe("2026-12-01T02:00:00.000Z");
+    const found = await call("GET", "/v1/traces?since=2026-12-01T09:00:00%2B08:00&until=2026-12-01T03:00:00Z", key);
+    expect(found.json.traces.map((x: Json) => x.id)).toEqual(["t"]);
+    // An unparsable timestamp is refused instead of being stored as text.
+    const bad = await ingest(key, { id: "b", type: "trace-create", body: { id: "u", timestamp: "yesterday-ish" } });
+    expect(bad.json.errors[0].status).toBe(400);
+  });
+});
+
+describe("metrics queries", () => {
+  const q = (query: Json) => `/api/public/v2/metrics?query=${encodeURIComponent(JSON.stringify(query))}`;
+  const count = { view: "observations", metrics: [{ measure: "count", aggregation: "count" }] };
+
+  it("refuse a range with too many time buckets instead of exhausting the Worker", async () => {
+    const key = await projectKey("alpha");
+    const huge = await call("GET", q({ ...count, fromTimestamp: "2020-01-01T00:00:00Z", toTimestamp: "2030-01-01T00:00:00Z", timeDimension: { granularity: "minute" } }), key);
+    expect(huge.status).toBe(400);
+    expect(huge.json.error).toMatch(/too large/);
+    const ok = await call("GET", q({ ...count, fromTimestamp: "2020-01-01T00:00:00Z", toTimestamp: "2030-01-01T00:00:00Z", timeDimension: { granularity: "month" } }), key);
+    expect(ok.status).toBe(200);
+  });
+
+  it("validate filter operators up front, for queries, dashboards and alerts", async () => {
+    const key = await projectKey("alpha");
+    const range = { fromTimestamp: "2026-12-01T00:00:00Z", toTimestamp: "2026-12-02T00:00:00Z" };
+    const regex = [{ column: "name", operator: "regex", type: "string", value: "x" }];
+    // No rows in the window: the bad operator used to pass.
+    expect((await call("GET", q({ ...count, ...range, filters: regex }), key)).status).toBe(400);
+    expect((await call("GET", q({ ...count, ...range, filters: [{ column: "latency", operator: ">", type: "number", value: "fast" }] }), key)).status).toBe(400);
+    const widget = { title: "w", chartType: "line", query: { ...count, filters: regex } };
+    expect((await call("POST", "/v1/dashboards", key, { name: "d", widgets: [widget] })).status).toBe(400);
+    env.GATELANE_ENCRYPTION_KEY = "d".repeat(64);
+    const rule = { name: "r", windowMinutes: 10, operator: ">=", threshold: 1, channel: "slack", url: "https://hooks.slack.com/services/T/B/x", query: { ...count, filters: regex } };
+    expect((await call("POST", "/v1/alerts", key, rule)).status).toBe(400);
+  });
+});
+
+describe("annotation queue batch add", () => {
+  it("adds nothing when any item is invalid", async () => {
+    const key = await projectKey("alpha");
+    await ingest(key, { id: "c", type: "trace-create", body: { id: "t1", name: "ask" } });
+    const cfg = await call("POST", "/v1/score-configs", key, { name: "quality", dataType: "NUMERIC", minValue: 0, maxValue: 1 });
+    const queue = await call("POST", "/v1/annotation-queues", key, { name: "review", scoreConfigIds: [cfg.json.id] });
+    expect(queue.status).toBe(201);
+    const bad = await call("POST", `/v1/annotation-queues/${queue.json.id}/items`, key, {
+      items: [{ objectType: "TRACE", objectId: "t1" }, { objectType: "TRACE", objectId: "missing" }],
+    });
+    expect(bad.status).toBe(404);
+    expect(bad.json.error).toMatch(/trace "missing"/);
+    const after = await call("GET", `/v1/annotation-queues/${queue.json.id}/items`, key);
+    expect(after.json, JSON.stringify(after)).toMatchObject({ items: [] });
+    const good = await call("POST", `/v1/annotation-queues/${queue.json.id}/items`, key, { items: [{ objectType: "TRACE", objectId: "t1" }] });
+    expect(good.json.added).toBe(1);
+  });
+});
+
+describe("scores with a config", () => {
+  it("take their dataType from the config when it is omitted (as in Langfuse)", async () => {
+    const key = await projectKey("alpha");
+    await ingest(key, { id: "c", type: "trace-create", body: { id: "t", name: "ask" } });
+    const bool = await call("POST", "/v1/score-configs", key, { name: "correct", dataType: "BOOLEAN" });
+    const cat = await call("POST", "/v1/score-configs", key, { name: "tone", dataType: "CATEGORICAL", categories: ["warm", "cold"] });
+    expect((await call("POST", "/v1/scores", key, { traceId: "t", name: "correct", value: 1, configId: bool.json.id })).status).toBe(201);
+    expect((await call("POST", "/v1/scores", key, { traceId: "t", name: "correct", value: 0.5, configId: bool.json.id })).status).toBe(400);
+    expect((await call("POST", "/v1/scores", key, { traceId: "t", name: "tone", value: "warm", configId: cat.json.id })).status).toBe(201);
+    const scores = (await call("GET", "/v1/scores", key)).json.scores;
+    expect(scores.find((s: Json) => s.name === "correct")).toMatchObject({ dataType: "BOOLEAN", value: 1 });
+  });
+});
+
+describe("evaluators without a judge", () => {
+  it("say no judge is configured instead of failing every job against a mock", async () => {
+    const key = await projectKey("alpha");
+    const ev = await call("POST", "/v1/evaluators", key, { name: "judge", prompt: "Rate {{output}}", scoreName: "q" });
+    const run = await call("POST", `/v1/evaluators/${ev.json.id}/run`, key, {});
+    expect(run.status).toBe(400);
+    expect(run.json.error).toMatch(/no judge configured/);
+  });
+});

@@ -364,7 +364,8 @@ evalApi.post("/annotation-queues/:id/items", async (c) => {
   const q = await queueById(c.env, projectOf(c), c.req.param("id"));
   const b = await c.req.json<Row>();
   const list = (Array.isArray(b.items) ? b.items : [b]) as Row[];
-  let added = 0;
+  // Validate every item before inserting any, so a bad item leaves the queue unchanged.
+  const rows: Array<{ objectType: string; objectId: string; traceId: string | null }> = [];
   for (const it of list) {
     const objectType = String(it.objectType ?? "").toUpperCase();
     if (!(OBJECT_TYPES as readonly string[]).includes(objectType)) throw new ValidationError("objectType must be TRACE, OBSERVATION or SESSION");
@@ -381,11 +382,15 @@ evalApi.post("/annotation-queues/:id/items", async (c) => {
       const t = await c.env.DB.prepare("SELECT 1 FROM traces WHERE session_id = ? AND project_id = ? LIMIT 1").bind(objectId, projectOf(c)).first();
       if (!t) throw new NotFound(`session "${objectId}" not found`);
     }
-    const r = await c.env.DB.prepare(
-      `INSERT OR IGNORE INTO annotation_queue_items (id, queue_id, object_type, object_id, trace_id) VALUES (?, ?, ?, ?, ?)`,
-    ).bind(crypto.randomUUID(), q.id, objectType, objectId, traceId).run();
-    added += Number(r.meta?.changes ?? 0);
+    rows.push({ objectType, objectId, traceId });
   }
+  const insert = c.env.DB.prepare(
+    `INSERT OR IGNORE INTO annotation_queue_items (id, queue_id, object_type, object_id, trace_id) VALUES (?, ?, ?, ?, ?)`,
+  );
+  const results = rows.length
+    ? await c.env.DB.batch(rows.map((r) => insert.bind(crypto.randomUUID(), q.id, r.objectType, r.objectId, r.traceId)))
+    : [];
+  const added = results.reduce((sum, r) => sum + Number(r.meta?.changes ?? 0), 0);
   return c.json({ added }, 201);
 });
 

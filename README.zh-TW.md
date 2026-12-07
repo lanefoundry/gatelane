@@ -135,7 +135,7 @@ with trace("support-chat", user_id=user_id, session_id=session_id) as root:
 
 巢狀結構跟著 async 呼叫堆疊建立。發生錯誤時，該 observation 會標成 `ERROR`。串流會在結束時記錄。guardrail 的輸出會變成 `guardrail.blocked` 分數。
 
-Playground 和線上 evaluator 會呼叫由 `GATELANE_JUDGE_PROVIDER`、`GATELANE_JUDGE_API_KEY`、`GATELANE_JUDGE_MODEL` 和 `GATELANE_JUDGE_BASE_URL` 設定的 LLM。Playground 也可以用 LLM connections：`PUT /v1/llm-connections`（body 與 Langfuse 的 `/api/public/llm-connections` 相同：`provider`、`adapter` 為 `openai` | `anthropic` | `google-ai-studio`、`secretKey`，可選 `baseURL`、`customModels`、`extraHeaders`）。API key 以 AES-256-GCM 加密存放，需要 `GATELANE_ENCRYPTION_KEY`。執行時可帶 `tools`、`toolChoice`、`responseFormat`（JSON schema），用 assistant `toolCalls` 與 `tool` 訊息接續 tool 迴圈，`stream: true` 以 server-sent events 串流，`trace: true` 記錄成 trace（environment `playground`）並連到 prompt 版本。
+Playground 和線上 evaluator 會呼叫由 `GATELANE_JUDGE_PROVIDER`、`GATELANE_JUDGE_API_KEY`、`GATELANE_JUDGE_MODEL` 和 `GATELANE_JUDGE_BASE_URL` 設定的 LLM。沒設 `GATELANE_JUDGE_PROVIDER`（`openai` | `anthropic`，測試可用 `mock`）時，執行 evaluator 會回 400「no judge configured」，cron 也會略過 evaluator。Playground 也可以用 LLM connections：`PUT /v1/llm-connections`（body 與 Langfuse 的 `/api/public/llm-connections` 相同：`provider`、`adapter` 為 `openai` | `anthropic` | `google-ai-studio`、`secretKey`，可選 `baseURL`、`customModels`、`extraHeaders`）。API key 以 AES-256-GCM 加密存放，需要 `GATELANE_ENCRYPTION_KEY`。執行時可帶 `tools`、`toolChoice`、`responseFormat`（JSON schema），用 assistant `toolCalls` 與 `tool` 訊息接續 tool 迴圈，`stream: true` 以 server-sent events 串流，`trace: true` 記錄成 trace（environment `playground`）並連到 prompt 版本。
 
 **線上藍隊**
 

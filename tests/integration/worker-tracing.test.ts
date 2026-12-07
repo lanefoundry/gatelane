@@ -125,7 +125,7 @@ describe("sessions and scores", () => {
     });
     const sessions = (await call("GET", "/v1/sessions")).json.sessions;
     expect(sessions).toEqual([
-      { id: "s", traceCount: 2, firstAt: "2026-12-01T00:00:00Z", lastAt: "2026-12-01T00:01:00Z", userIds: ["u"] },
+      { id: "s", traceCount: 2, firstAt: "2026-12-01T00:00:00.000Z", lastAt: "2026-12-01T00:01:00.000Z", userIds: ["u"] },
     ]);
     expect((await call("GET", "/v1/sessions/s")).json.traces.map((t: Item) => t.id)).toEqual(["a", "b"]);
     expect((await call("GET", "/v1/sessions/missing")).status).toBe(404);
