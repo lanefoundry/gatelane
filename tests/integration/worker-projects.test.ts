@@ -206,8 +206,9 @@ describe("projects and API keys", () => {
     const b = await makeProject("beta");
     const A = basic(a.pk, a.sk);
     const B = basic(b.pk, b.sk);
-    await call("POST", "/api/public/ingestion", A, batch("ta"));
-    await call("POST", "/api/public/ingestion", B, batch("tb"));
+    // Far-future traces stay outside the evaluator window checked at the end.
+    await call("POST", "/api/public/ingestion", A, batch("ta", { timestamp: "2099-01-01T00:00:00.000Z" }));
+    await call("POST", "/api/public/ingestion", B, batch("tb", { timestamp: "2099-01-01T00:00:00.000Z" }));
 
     // Same dataset name in both projects; items cannot be copied from another project's trace.
     expect((await call("POST", "/v1/eval-datasets", A, { name: "golden" })).status).toBe(201);

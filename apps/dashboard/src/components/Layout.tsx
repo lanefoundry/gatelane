@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ErrorBoundary } from "./ErrorBoundary";
 import { getEnvironment, getEnvironments, getProject, getProjects, getToken, setEnvironment, setProject, setToken, whoami } from "../lib/api";
 
 const NAV_ITEMS = [
@@ -64,7 +65,7 @@ export function Layout({ children, current }: { children: ReactNode; current: st
         </div>
       </nav>
       <main style={{ flex: 1, padding: 32, background: "#f9fafb" }}>
-        {children}
+        <ErrorBoundary>{children}</ErrorBoundary>
       </main>
     </div>
   );

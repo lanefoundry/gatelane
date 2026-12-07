@@ -113,10 +113,6 @@ function parseJson(v: unknown, fallback: unknown = null): unknown {
 }
 
 /** Pick `next` unless it is undefined (not provided), else keep `prev`. */
-function pick<T>(next: T | undefined, prev: T): T {
-  return next === undefined ? prev : next;
-}
-
 // ---------------------------------------------------------------------------
 // Writes
 // ---------------------------------------------------------------------------
@@ -132,46 +128,66 @@ function assertOwner(prev: Row | null | undefined, projectId: string, kind: stri
   if (prev && prev.project_id !== undefined && prev.project_id !== projectId) throw new ProjectConflictError(kind, id);
 }
 
-export async function upsertTrace(env: Env, projectId: string, t: TraceInput): Promise<void> {
-  const prev = await env.DB.prepare("SELECT * FROM traces WHERE id = ?").bind(t.id).first<Row>();
-  assertOwner(prev, projectId, "trace", t.id);
-  const prevTags = prev ? (parseJson(prev.tags, []) as string[]) : [];
-  const tags = t.tags ? [...new Set([...prevTags, ...t.tags])] : prevTags;
-  const prevMeta = prev ? (parseJson(prev.metadata, {}) as Record<string, unknown>) : {};
-  const metadata = t.metadata ? { ...prevMeta, ...t.metadata } : prevMeta;
-  const ts = nowIso();
-
-  await env.DB.prepare(
-    `INSERT OR REPLACE INTO traces
-      (id, name, user_id, session_id, tags, metadata, input, output, release, version,
-       environment, timestamp, created_at, updated_at, project_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(
-      t.id,
-      pick(t.name, (prev?.name as string | null) ?? null),
-      pick(t.userId, (prev?.user_id as string | null) ?? null),
-      pick(t.sessionId, (prev?.session_id as string | null) ?? null),
-      JSON.stringify(tags),
-      JSON.stringify(metadata),
-      pick(toJson(t.input), (prev?.input as string | null) ?? null),
-      pick(toJson(t.output), (prev?.output as string | null) ?? null),
-      pick(t.release, (prev?.release as string | null) ?? null),
-      pick(t.version, (prev?.version as string | null) ?? null),
-      t.environment ?? (prev?.environment as string | undefined) ?? "default",
-      earliest(t.timestamp, prev?.timestamp as string | undefined) ?? ts,
-      (prev?.created_at as string | undefined) ?? ts,
-      ts,
-      projectId,
-    )
-    .run();
+/**
+ * One atomic upsert: insert the row, or on conflict update only the columns this
+ * event carries. Merging in SQL (not read-then-replace in code) keeps concurrent
+ * events for the same id from overwriting each other: the Langfuse SDKs send a
+ * trace's create and its later update in separate, parallel batches.
+ */
+async function atomicUpsert(
+  env: Env,
+  table: "traces" | "observations",
+  insert: Record<string, unknown>,
+  update: string[],
+  kind: string,
+  id: string,
+): Promise<void> {
+  const cols = Object.keys(insert);
+  const sql = `INSERT INTO ${table} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})
+     ON CONFLICT(id) DO UPDATE SET ${[...update, "updated_at = excluded.updated_at"].join(", ")}
+     WHERE ${table}.project_id = excluded.project_id`;
+  const r = await env.DB.prepare(sql).bind(...cols.map((c) => insert[c] ?? null)).run();
+  if (!r.meta.changes) throw new ProjectConflictError(kind, id);
 }
 
-/** The earlier of two ISO timestamps; a trace starts when its first span starts. */
-function earliest(a: string | null | undefined, b: string | null | undefined): string | undefined {
-  if (!a) return b ?? undefined;
-  if (!b) return a;
-  return a < b ? a : b;
+/** `col = excluded.col` for each column whose value the event provided. */
+function provided(pairs: Array<[string, unknown]>): string[] {
+  return pairs.filter(([, v]) => v !== undefined).map(([c]) => `${c} = excluded.${c}`);
+}
+
+const mergeJson = (table: string, col: string) => `${col} = json_patch(COALESCE(${table}.${col}, '{}'), excluded.${col})`;
+
+export async function upsertTrace(env: Env, projectId: string, t: TraceInput): Promise<void> {
+  const ts = nowIso();
+  const values: Array<[string, unknown]> = [
+    ["name", t.name], ["user_id", t.userId], ["session_id", t.sessionId], ["input", toJson(t.input)],
+    ["output", toJson(t.output)], ["release", t.release], ["version", t.version],
+    ["environment", t.environment ?? undefined],
+  ];
+  const update = provided(values);
+  if (t.tags) {
+    // Union, keeping the existing order and appending new tags.
+    update.push(`tags = (SELECT json_group_array(value) FROM (
+        SELECT value, MIN(g * 1000000 + k) AS o FROM (
+          SELECT value, 0 AS g, CAST(key AS INTEGER) AS k FROM json_each(traces.tags)
+          UNION ALL SELECT value, 1, CAST(key AS INTEGER) FROM json_each(excluded.tags))
+        GROUP BY value ORDER BY o))`);
+  }
+  if (t.metadata) update.push(mergeJson("traces", "metadata"));
+  if (t.timestamp) {
+    update.push("timestamp = CASE WHEN excluded.timestamp < traces.timestamp THEN excluded.timestamp ELSE traces.timestamp END");
+  }
+  await atomicUpsert(env, "traces", {
+    id: t.id,
+    ...Object.fromEntries(values.map(([c, v]) => [c, v ?? null])),
+    tags: JSON.stringify([...new Set(t.tags ?? [])]),
+    metadata: JSON.stringify(t.metadata ?? {}),
+    environment: t.environment ?? "default",
+    timestamp: t.timestamp ?? ts,
+    created_at: ts,
+    updated_at: ts,
+    project_id: projectId,
+  }, update, "trace", t.id);
 }
 
 /** Make sure a trace row exists for an observation or score that references it. */
@@ -187,84 +203,70 @@ export async function ensureTrace(env: Env, projectId: string, traceId: string, 
 }
 
 export async function upsertObservation(env: Env, projectId: string, o: ObservationInput): Promise<void> {
-  const prev = await env.DB.prepare("SELECT * FROM observations WHERE id = ?").bind(o.id).first<Row>();
-  assertOwner(prev, projectId, "observation", o.id);
-  const prevMeta = prev ? (parseJson(prev.metadata, {}) as Record<string, unknown>) : {};
-  const metadata = o.metadata ? { ...prevMeta, ...o.metadata } : prevMeta;
   const ts = nowIso();
-  const startTime = o.startTime ?? (prev?.start_time as string | undefined) ?? ts;
+  await ensureTrace(env, projectId, o.traceId, o.startTime ?? ts);
 
-  await ensureTrace(env, projectId, o.traceId, startTime);
+  const values: Array<[string, unknown]> = [
+    ["trace_id", o.traceId], ["parent_observation_id", o.parentObservationId], ["type", o.type ?? undefined],
+    ["name", o.name], ["start_time", o.startTime ?? undefined], ["end_time", o.endTime],
+    ["completion_start_time", o.completionStartTime], ["model", o.model],
+    ["model_parameters", toJson(o.modelParameters)], ["input", toJson(o.input)], ["output", toJson(o.output)],
+    ["level", o.level ?? undefined], ["status_message", o.statusMessage], ["tokens_in", o.tokensIn],
+    ["tokens_out", o.tokensOut], ["cost_usd", o.costUsd], ["usage_details", toJson(o.usageDetails)],
+    ["cost_details", toJson(o.costDetails)], ["prompt_name", o.promptName], ["prompt_version", o.promptVersion],
+    ["environment", o.environment ?? undefined],
+  ];
+  const update = provided(values);
+  if (o.metadata) update.push(mergeJson("observations", "metadata"));
+  await atomicUpsert(env, "observations", {
+    id: o.id,
+    ...Object.fromEntries(values.map(([c, v]) => [c, v ?? null])),
+    type: o.type ?? "span",
+    start_time: o.startTime ?? ts,
+    level: o.level ?? "DEFAULT",
+    environment: o.environment ?? "default",
+    metadata: JSON.stringify(o.metadata ?? {}),
+    created_at: ts,
+    updated_at: ts,
+    project_id: projectId,
+  }, update, "observation", o.id);
 
-  const p = <T>(next: T | undefined, col: string): T | null =>
-    pick(next, (prev?.[col] as T | null | undefined) ?? null);
-
-  const model = p(o.model, "model");
-  const usageDetails = p(toJson(o.usageDetails), "usage_details");
-  let costDetails = p(toJson(o.costDetails), "cost_details");
-  const tokensIn = p(o.tokensIn, "tokens_in");
-  const tokensOut = p(o.tokensOut, "tokens_out");
-  let costUsd = p(o.costUsd, "cost_usd");
-  if (costUsd === null && model) {
-    // Price each usage bucket (cache reads, cache writes, reasoning) separately.
-    const details = parseJson(usageDetails as string | null) as Record<string, number> | null;
-    const inferred = await inferCost(env, model, { tokensIn, tokensOut, details }, startTime, projectId);
-    if (inferred) {
-      costUsd = inferred.total;
-      if (costDetails === null) costDetails = JSON.stringify(inferred.details);
-    }
+  // Work from the merged row: this event may carry only part of the observation.
+  const row = await env.DB.prepare("SELECT * FROM observations WHERE id = ?").bind(o.id).first<Row>();
+  if (!row) return;
+  const usageChanged = o.model !== undefined || o.tokensIn !== undefined || o.tokensOut !== undefined || o.usageDetails !== undefined;
+  if (o.costUsd == null && row.model && (row.cost_usd === null || usageChanged)) {
+    await inferAndStoreCost(env, projectId, row, o.costDetails !== undefined);
   }
 
-  await env.DB.prepare(
-    `INSERT OR REPLACE INTO observations
-      (id, trace_id, parent_observation_id, type, name, start_time, end_time, completion_start_time,
-       model, model_parameters, input, output, metadata, level, status_message,
-       tokens_in, tokens_out, cost_usd, usage_details, cost_details, prompt_name, prompt_version, environment,
-       created_at, updated_at, project_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(
-      o.id,
-      o.traceId,
-      p(o.parentObservationId, "parent_observation_id"),
-      o.type ?? (prev?.type as string | undefined) ?? "span",
-      p(o.name, "name"),
-      startTime,
-      p(o.endTime, "end_time"),
-      p(o.completionStartTime, "completion_start_time"),
-      model,
-      p(toJson(o.modelParameters), "model_parameters"),
-      p(toJson(o.input), "input"),
-      p(toJson(o.output), "output"),
-      JSON.stringify(metadata),
-      o.level ?? (prev?.level as string | undefined) ?? "DEFAULT",
-      p(o.statusMessage, "status_message"),
-      tokensIn,
-      tokensOut,
-      costUsd,
-      usageDetails,
-      costDetails,
-      p(o.promptName, "prompt_name"),
-      p(o.promptVersion, "prompt_version"),
-      o.environment ?? (prev?.environment as string | undefined) ?? "default",
-      (prev?.created_at as string | undefined) ?? ts,
-      ts,
-      projectId,
-    )
-    .run();
-
-  const type = o.type ?? (prev?.type as string | undefined) ?? "span";
-  if (type === "guardrail") {
-    const output = p(toJson(o.output), "output");
+  if (row.type === "guardrail") {
     await scoreGuardrailObservation(env, projectId, {
       id: o.id,
-      traceId: o.traceId,
-      name: p(o.name, "name"),
-      output,
-      metadata,
-      level: o.level ?? (prev?.level as string | undefined) ?? null,
+      traceId: row.trace_id as string,
+      name: (row.name as string | null) ?? null,
+      output: (row.output as string | null) ?? null,
+      metadata: parseJson(row.metadata, {}) as Record<string, unknown>,
+      level: (row.level as string | null) ?? null,
     });
   }
+}
+
+/**
+ * Price the merged usage (each bucket separately). Compare-and-set on the usage
+ * columns so a concurrent update that changed them is not priced with stale data.
+ */
+async function inferAndStoreCost(env: Env, projectId: string, row: Row, keepCostDetails: boolean): Promise<void> {
+  const details = parseJson(row.usage_details as string | null) as Record<string, number> | null;
+  const tokensIn = (row.tokens_in as number | null) ?? null;
+  const tokensOut = (row.tokens_out as number | null) ?? null;
+  const startTime = row.start_time as string;
+  const inferred = await inferCost(env, row.model as string, { tokensIn, tokensOut, details }, startTime, projectId);
+  if (!inferred) return;
+  const costDetails = keepCostDetails && row.cost_details !== null ? row.cost_details : JSON.stringify(inferred.details);
+  await env.DB.prepare(
+    `UPDATE observations SET cost_usd = ?, cost_details = ?
+     WHERE id = ? AND model IS ? AND tokens_in IS ? AND tokens_out IS ? AND usage_details IS ?`,
+  ).bind(inferred.total, costDetails, row.id, row.model, tokensIn, tokensOut, row.usage_details ?? null).run();
 }
 
 /**

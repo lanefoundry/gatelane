@@ -23,6 +23,7 @@ import { UsersPage, UserDetailPage } from "./pages/Users";
 import { PromptsPage, PromptDetailPage } from "./pages/Prompts";
 import { PlaygroundPage } from "./pages/Playground";
 import { ProjectsPage } from "./pages/Projects";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 
 const queryClient = new QueryClient({
   defaultOptions: { queries: { refetchOnWindowFocus: false, retry: 1 } },
@@ -77,7 +78,9 @@ function Router() {
 export function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <Router />
+      <ErrorBoundary>
+        <Router />
+      </ErrorBoundary>
     </QueryClientProvider>
   );
 }

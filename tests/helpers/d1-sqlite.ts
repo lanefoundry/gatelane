@@ -20,34 +20,42 @@ function toBindable(v: unknown): Bindable {
   return JSON.stringify(v);
 }
 
+/** Options for createD1. `jitterMs` delays each statement by up to that many ms, so concurrent requests interleave like on D1. */
+export interface D1Options { jitterMs?: number }
+
+const pause = (ms: number) => (ms > 0 ? new Promise((r) => setTimeout(r, Math.random() * ms)) : Promise.resolve());
+
 class Stmt {
-  constructor(private db: DatabaseSync, private sql: string, private params: Bindable[] = []) {}
+  constructor(private db: DatabaseSync, private sql: string, private params: Bindable[] = [], private jitterMs = 0) {}
   bind(...values: unknown[]) {
-    return new Stmt(this.db, this.sql, values.map(toBindable));
+    return new Stmt(this.db, this.sql, values.map(toBindable), this.jitterMs);
   }
   async first<T>(col?: string): Promise<T | null> {
+    await pause(this.jitterMs);
     const row = this.db.prepare(this.sql).get(...this.params) as Record<string, unknown> | undefined;
     if (!row) return null;
     return (col ? row[col] : { ...row }) as T;
   }
   async all<T>() {
+    await pause(this.jitterMs);
     const rows = this.db.prepare(this.sql).all(...this.params) as Record<string, unknown>[];
     return { results: rows.map((r) => ({ ...r })) as T[], success: true, meta: {} };
   }
   async run() {
+    await pause(this.jitterMs);
     const r = this.db.prepare(this.sql).run(...this.params);
     return { success: true, meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
   }
 }
 
-export function createD1(migrationsDir: string) {
+export function createD1(migrationsDir: string, opts: D1Options = {}) {
   const db = new DatabaseSync(":memory:");
   for (const f of readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort()) {
     db.exec(readFileSync(join(migrationsDir, f), "utf8"));
   }
   return {
     raw: db,
-    prepare: (sql: string) => new Stmt(db, sql),
+    prepare: (sql: string) => new Stmt(db, sql, [], opts.jitterMs ?? 0),
     batch: async (stmts: Stmt[]) => Promise.all(stmts.map((s) => s.run())),
     exec: async (sql: string) => {
       db.exec(sql);

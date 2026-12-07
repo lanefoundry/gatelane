@@ -30,6 +30,41 @@ export interface EvaluatorFilter {
   model?: string;
 }
 
+const FILTER_STRING_KEYS = ["name", "environment", "userId", "sessionId", "observationType", "observationName", "model"] as const;
+
+/**
+ * The filter as stored, made safe to use: unknown keys and wrong types are
+ * dropped, and a lone tag string becomes a one-tag list (rows saved before
+ * the API validated filters may hold either).
+ */
+export function normalizeEvaluatorFilter(raw: unknown): EvaluatorFilter {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {};
+  const f = raw as Record<string, unknown>;
+  const out: EvaluatorFilter = {};
+  for (const k of FILTER_STRING_KEYS) if (typeof f[k] === "string" && f[k]) out[k] = f[k];
+  if (Array.isArray(f.tags)) {
+    const tags = f.tags.filter((t): t is string => typeof t === "string" && t !== "");
+    if (tags.length) out.tags = tags;
+  } else if (typeof f.tags === "string" && f.tags) out.tags = [f.tags];
+  return out;
+}
+
+/** Why a filter is invalid, or null when it is valid. */
+export function evaluatorFilterError(raw: unknown): string | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return "filter must be an object";
+  const f = raw as Record<string, unknown>;
+  for (const [k, v] of Object.entries(f)) {
+    if (k === "tags") {
+      if (!Array.isArray(v) || !v.every((t) => typeof t === "string")) return "filter.tags must be an array of strings";
+    } else if ((FILTER_STRING_KEYS as readonly string[]).includes(k)) {
+      if (typeof v !== "string") return `filter.${k} must be a string`;
+    } else {
+      return `unknown filter key "${k}"; allowed: tags, ${FILTER_STRING_KEYS.join(", ")}`;
+    }
+  }
+  return null;
+}
+
 export type EvaluatorTarget = "trace" | "observation";
 export const EVALUATOR_TARGETS: ReadonlyArray<EvaluatorTarget> = ["trace", "observation"];
 
@@ -70,12 +105,13 @@ export interface Evaluator {
 type Row = Record<string, unknown>;
 
 export function rowToEvaluator(r: Row): Evaluator {
-  let filter: EvaluatorFilter = {};
+  let raw: unknown = {};
   try {
-    filter = JSON.parse(String(r.filter ?? "{}")) as EvaluatorFilter;
+    raw = JSON.parse(String(r.filter ?? "{}"));
   } catch {
     // keep empty filter
   }
+  const filter = normalizeEvaluatorFilter(raw);
   return {
     id: String(r.id),
     replyFormat: (REPLY_FORMATS as string[]).includes(String(r.reply_format)) ? (r.reply_format as ReplyFormat) : "json",
