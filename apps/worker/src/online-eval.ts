@@ -8,14 +8,11 @@
  * `evaluator_jobs` row, so it is judged at most once per evaluator and
  * skipped samples are not reconsidered.
  */
-import {
-  AnthropicCaller,
-  MockLLMCaller,
-  OpenAIChatCaller,
-  type LLMCaller,
-} from "@lanefoundry/gatelane-engine/llm";
+import type { LLMCaller } from "@lanefoundry/gatelane-engine/llm";
 import type { Env } from "./types.js";
-import { ValidationError, getTrace, insertScore, rowToObservation, type ScoreDataType } from "./tracing-store.js";
+import { resolveJudge } from "./judge.js";
+export { judgeCallerFromEnv, resolveJudge } from "./judge.js";
+import { getTrace, insertScore, rowToObservation, type ScoreDataType } from "./tracing-store.js";
 
 export interface EvaluatorFilter {
   /** Trace filters (apply to both targets; for observations, to the parent trace). */
@@ -97,6 +94,8 @@ export interface Evaluator {
   scoreName: string;
   scoreDataType: JudgeScoreType;
   judgeModel: string | null;
+  /** LLM connection (its `provider` name) of this evaluator's project; null = the instance judge. */
+  judgeProvider: string | null;
   maxPerRun: number;
   createdAt: string;
   projectId: string;
@@ -125,6 +124,7 @@ export function rowToEvaluator(r: Row): Evaluator {
     scoreName: String(r.score_name),
     scoreDataType: String(r.score_data_type) as JudgeScoreType,
     judgeModel: (r.judge_model as string | null) ?? null,
+    judgeProvider: (r.judge_provider as string | null) ?? null,
     maxPerRun: Number(r.max_per_run),
     createdAt: String(r.created_at),
     projectId: String(r.project_id ?? "default"),
@@ -149,37 +149,6 @@ export function sampleFraction(evaluatorId: string, traceId: string): number {
   h = Math.imul(h, 0xc2b2ae35) >>> 0;
   h ^= h >>> 16;
   return (h >>> 0) / 0x1_0000_0000;
-}
-
-/** Judge caller from the worker's GATELANE_JUDGE_* settings. */
-export function judgeCallerFromEnv(env: Env): LLMCaller {
-  // No silent mock: an unset provider would score every job with a fake reply and fail it
-  // with an error that hides the real cause. "mock" must be chosen explicitly (tests, demos).
-  if (!env.GATELANE_JUDGE_PROVIDER) {
-    throw new ValidationError("no judge configured: set GATELANE_JUDGE_PROVIDER (openai | anthropic) and GATELANE_JUDGE_API_KEY");
-  }
-  const provider = env.GATELANE_JUDGE_PROVIDER.toLowerCase();
-  const model = env.GATELANE_JUDGE_MODEL || undefined;
-  switch (provider) {
-    case "openai":
-      if (!env.GATELANE_JUDGE_API_KEY) throw new Error("GATELANE_JUDGE_API_KEY is not set");
-      return new OpenAIChatCaller({
-        apiKey: env.GATELANE_JUDGE_API_KEY,
-        ...(env.GATELANE_JUDGE_BASE_URL ? { baseURL: env.GATELANE_JUDGE_BASE_URL } : {}),
-        ...(model ? { defaultModel: model } : {}),
-      });
-    case "anthropic":
-      if (!env.GATELANE_JUDGE_API_KEY) throw new Error("GATELANE_JUDGE_API_KEY is not set");
-      return new AnthropicCaller({
-        apiKey: env.GATELANE_JUDGE_API_KEY,
-        ...(env.GATELANE_JUDGE_BASE_URL ? { baseURL: env.GATELANE_JUDGE_BASE_URL } : {}),
-        ...(model ? { defaultModel: model } : {}),
-      });
-    case "mock":
-      return new MockLLMCaller({ quality: 0.9 });
-    default:
-      throw new Error(`unsupported GATELANE_JUDGE_PROVIDER "${provider}" (expected openai | anthropic | mock)`);
-  }
 }
 
 const stringify = (v: unknown) => (v === null || v === undefined ? "" : typeof v === "string" ? v : JSON.stringify(v, null, 2));
@@ -373,8 +342,9 @@ export async function runEvaluator(
   env: Env,
   ev: Evaluator,
   caller: LLMCaller,
-  opts: { since?: string; now?: Date; fetch?: typeof fetch } = {},
+  opts: { since?: string; now?: Date; fetch?: typeof fetch; model?: string; judgeSource?: string } = {},
 ): Promise<RunSummary> {
+  const judgeModel = opts.model || ev.judgeModel || env.GATELANE_JUDGE_MODEL || "";
   const now = opts.now ?? new Date();
   const until = new Date(now.getTime() - ev.delaySeconds * 1000).toISOString();
   const since = opts.since ?? ev.createdAt;
@@ -399,12 +369,13 @@ export async function runEvaluator(
       let value: number | string | boolean;
       let reasoning: string;
       let costUsd = 0;
+      let tokens: { input: number; output: number } | null = null;
       if (ev.replyFormat === "hf-classifier") {
         ({ value, reasoning } = scoreFromLabels(await classifyText(env, ev, rendered, opts.fetch), ev.scoreDataType));
       } else {
         const res = await caller.call({
           candidate_ref: `judge:${ev.name}`,
-          model: ev.judgeModel ?? env.GATELANE_JUDGE_MODEL ?? "",
+          model: judgeModel,
           messages:
             ev.replyFormat === "llama-guard"
               ? [{ role: "user", content: rendered }]
@@ -417,6 +388,7 @@ export async function runEvaluator(
         if (res.finish_reason === "error") throw new Error(`judge call failed: ${res.content.slice(0, 200)}`);
         ({ value, reasoning } = ev.replyFormat === "llama-guard" ? parseLlamaGuardReply(res.content, ev.scoreDataType) : parseJudgeReply(res.content, ev.scoreDataType));
         costUsd = res.cost_usd;
+        if (res.tokens_in !== undefined || res.tokens_out !== undefined) tokens = { input: res.tokens_in ?? 0, output: res.tokens_out ?? 0 };
       }
       const scoreId = await insertScore(env, cand.projectId, {
         traceId: cand.traceId,
@@ -427,7 +399,11 @@ export async function runEvaluator(
         source: "EVAL",
         comment: reasoning || null,
         author: `evaluator:${ev.name}`,
-        metadata: { evaluatorId: ev.id, replyFormat: ev.replyFormat, judgeModel: ev.judgeModel ?? env.GATELANE_JUDGE_MODEL ?? null, judgeCostUsd: costUsd },
+        metadata: {
+          evaluatorId: ev.id, replyFormat: ev.replyFormat, judgeModel: judgeModel || null, judgeCostUsd: costUsd,
+          ...(opts.judgeSource ? { judgeSource: opts.judgeSource } : {}),
+          ...(tokens ? { judgeUsage: tokens } : {}),
+        },
       });
       await recordJob(env, ev.id, cand, "COMPLETED", scoreId);
       summary.scored++;
@@ -450,18 +426,44 @@ async function loadSubject(env: Env, c: Candidate): Promise<Record<string, unkno
   return rowToObservation(row);
 }
 
-/** Cron entry point: run every enabled evaluator once. */
+/** A caller for hf-classifier evaluators, which call the classifier endpoint instead of a judge. */
+const NO_JUDGE: LLMCaller = {
+  provider: "none",
+  call: () => Promise.reject(new Error("hf-classifier evaluators do not call a judge")),
+};
+
+/** The judge for an evaluator; hf-classifier evaluators need none. Throws ValidationError when no judge is configured. */
+async function judgeFor(env: Env, ev: Evaluator): Promise<{ caller: LLMCaller; model?: string; judgeSource?: string }> {
+  if (ev.replyFormat === "hf-classifier") return { caller: NO_JUDGE };
+  const judge = await resolveJudge(env, ev);
+  return { caller: judge.caller, model: judge.model, judgeSource: judge.source };
+}
+
+/** Resolve the evaluator's judge and run it (POST /v1/evaluators/:id/run). */
+export async function runEvaluatorWithJudge(env: Env, ev: Evaluator, opts: { since?: string; now?: Date; fetch?: typeof fetch } = {}): Promise<RunSummary> {
+  const { caller, ...judge } = await judgeFor(env, ev);
+  return runEvaluator(env, ev, caller, { ...opts, ...judge });
+}
+
+/**
+ * Cron entry point: run every enabled evaluator once. Each evaluator gets its
+ * own judge (its LLM connection, else the instance judge); evaluators without
+ * a usable judge are skipped with a log line. `caller` overrides the judge for all.
+ */
 export async function runOnlineEvaluators(env: Env, caller?: LLMCaller): Promise<RunSummary[]> {
   const { results } = await env.DB.prepare("SELECT * FROM evaluators WHERE enabled = 1").all<Row>();
-  if (results.length === 0) return [];
-  let judge: LLMCaller;
-  try {
-    judge = caller ?? judgeCallerFromEnv(env);
-  } catch (err) {
-    console.warn("online evaluators skipped:", err instanceof Error ? err.message : err);
-    return [];
-  }
   const out: RunSummary[] = [];
-  for (const r of results) out.push(await runEvaluator(env, rowToEvaluator(r), judge));
+  for (const r of results) {
+    const ev = rowToEvaluator(r);
+    let judge: Awaited<ReturnType<typeof judgeFor>>;
+    try {
+      judge = caller ? { caller } : await judgeFor(env, ev);
+    } catch (err) {
+      console.warn(`online evaluator "${ev.name}" (${ev.id}) skipped:`, err instanceof Error ? err.message : err);
+      continue;
+    }
+    const { caller: judgeCaller, ...rest } = judge;
+    out.push(await runEvaluator(env, ev, judgeCaller, rest));
+  }
   return out;
 }

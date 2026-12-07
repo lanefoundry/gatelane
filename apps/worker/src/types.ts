@@ -7,6 +7,8 @@ export interface Env {
   GATELANE_JUDGE_PROVIDER: string;
   GATELANE_JUDGE_API_KEY: string;
   GATELANE_JUDGE_MODEL: string;
+  /** Workers AI binding (`[ai] binding = "AI"`), used when GATELANE_JUDGE_PROVIDER is "workers-ai". */
+  AI?: Ai;
   /** Optional base URL for an OpenAI-compatible or proxied judge endpoint. */
   GATELANE_JUDGE_BASE_URL?: string;
   /** Hugging Face-style text classifier (e.g. Prompt Guard) for `hf-classifier` evaluators. */
