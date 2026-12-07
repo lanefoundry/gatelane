@@ -47,13 +47,41 @@ export interface StorageAdapter {
   readonly name: string;
 }
 
-/** In-memory adapter. Default for tests; never persisted across restarts. */
+/** No-op adapter. Discards all records; zero memory footprint. Default when no storage is configured. */
+export class NullStorage implements StorageAdapter {
+  readonly name = 'null';
+
+  async write(record: CaptureRecord): Promise<WriteResult> {
+    return { id: record.id, stored_at: new Date().toISOString(), backend: this.name };
+  }
+
+  async read(_id: string): Promise<CaptureRecord | null> {
+    return null;
+  }
+
+  async list(_filter: { source_kind?: string; since?: string; limit?: number }): Promise<ReadonlyArray<CaptureRecord>> {
+    return [];
+  }
+}
+
+/** In-memory adapter for tests. Bounded by maxRecords to prevent unbounded growth. */
 export class InMemoryStorage implements StorageAdapter {
   readonly name = 'memory';
   private readonly records = new Map<string, CaptureRecord>();
+  private readonly insertionOrder: string[] = [];
+  private readonly maxRecords: number;
+
+  constructor(opts: { maxRecords?: number } = {}) {
+    this.maxRecords = opts.maxRecords ?? 1000;
+  }
 
   async write(record: CaptureRecord): Promise<WriteResult> {
     this.records.set(record.id, record);
+    this.insertionOrder.push(record.id);
+    while (this.insertionOrder.length > this.maxRecords) {
+      const evicted = this.insertionOrder.shift()!;
+      this.records.delete(evicted);
+    }
     return {
       id: record.id,
       stored_at: new Date().toISOString(),
@@ -81,8 +109,8 @@ export class InMemoryStorage implements StorageAdapter {
   }
 }
 
-/** Active storage. Module-level mutable singleton — initialized once. */
-let activeStorage: StorageAdapter = new InMemoryStorage();
+/** Active storage. Module-level mutable singleton. NullStorage by default — call setStorage() to enable capture. */
+let activeStorage: StorageAdapter = new NullStorage();
 
 /** Replace the active storage backend. Returns the previous backend for restoration in tests. */
 export function setStorage(adapter: StorageAdapter): StorageAdapter {
