@@ -140,5 +140,5 @@ nobodyclimb 的 judge 結果只寫在 span output，沒有送成 Langfuse score�
 - `LoggingLLMClient` 每次呼叫背景送 trace＋generation：context、user_id、模型、token、成本、起訖時間、成功或錯誤（只送例外型別）。
 - **預設不送 prompt／回答原文**，與 AIQueryLog 只記字數一致；`GATELANE_CAPTURE_CONTENT=true` 才送。
 - 驗證：本分支程式送 smoke trace 讀回正確（`environment=smoke`）；dev 容器已用新版重建。dev 的 AI 端點需登入，尚無真實 trace，待自然流量或每日 insight 排程（01:00 UTC）。
-- **尚未上正式站**：需 dev → main。
+- 正式站：release PR #372（dev → main）已合併部署，容器 healthy、`/api/v1/health` 200。真實 trace 待使用者流量或每日 insight 排程產生後確認。
 
