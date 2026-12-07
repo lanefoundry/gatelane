@@ -239,6 +239,23 @@ stamps it into every `package.json` and into the Python `pyproject.toml`.
   the garak / PyRIT / Promptfoo integration marked not implemented.
 
 ### Fixed
+- Worker: a `null` or non-object ingestion/OTLP body returns 400 instead of
+  500; a bad item in a batch fails alone (207) instead of losing the batch.
+- Worker: invalid observation `level` and score `source` are rejected; a score
+  whose name differs from its config's name is rejected.
+- Worker: `GET /v1/scores` supports `offset`.
+- Worker: delete endpoints for traces (with their observations and scores),
+  scores, eval datasets (with items), annotation queue items and evaluators,
+  plus Langfuse's `DELETE /api/public/traces/:id` and `/api/public/scores/:id`.
+- Worker: webhook payloads carry the real `projectId`; model price `startDate`
+  must be a date; the admin token works on capture and canary endpoints, which
+  no longer accept a request without a token when the capture token is unset.
+- Worker: dataset `status` filters ignore case; an invalid evaluator `since`
+  returns 400; dataset item ids are unique per project and re-posting an id
+  updates the item (migration 0018).
+- Dashboard: sub-cent costs no longer show as $0.00; readable metric headers;
+  shared model prices cannot be deleted; clearer trace 404; switching project
+  from a detail page goes to the list; list and detail latency agree.
 
 - Worker: the replay and canary read routes (`/v1/captures`, `/v1/datasets`,
   `/v1/replay-runs`, `/v1/promotions`, `/v1/audit-log`, `/v1/canaries`, with
