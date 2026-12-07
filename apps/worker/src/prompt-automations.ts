@@ -63,7 +63,7 @@ function toAutomation(r: Row): Automation {
 }
 
 /** Langfuse's prompt-version webhook payload. */
-export function promptPayload(action: PromptAction, p: PromptRecord, eventId: string, ts: string) {
+export function promptPayload(action: PromptAction, p: PromptRecord, eventId: string, ts: string, projectId: string) {
   return {
     id: eventId,
     timestamp: ts,
@@ -71,7 +71,7 @@ export function promptPayload(action: PromptAction, p: PromptRecord, eventId: st
     apiVersion: "v1",
     action,
     prompt: {
-      id: p.id, name: p.name, version: p.version, projectId: "gatelane", labels: p.labels, prompt: p.prompt, type: p.type,
+      id: p.id, name: p.name, version: p.version, projectId, labels: p.labels, prompt: p.prompt, type: p.type,
       config: p.config, commitMessage: p.commitMessage, tags: p.tags, createdAt: p.createdAt, updatedAt: p.updatedAt,
     },
   };
@@ -166,7 +166,7 @@ export async function dispatchPromptEvents(env: Env, projectId: string, events: 
   const automations = results.map(toAutomation);
   const jobs: Promise<void>[] = [];
   for (const ev of events) {
-    const payload = promptPayload(ev.action, ev.prompt, crypto.randomUUID(), new Date().toISOString());
+    const payload = promptPayload(ev.action, ev.prompt, crypto.randomUUID(), new Date().toISOString(), projectId);
     for (const a of automations) {
       if (!a.events.includes(ev.action)) continue;
       if (a.promptNames && !a.promptNames.includes(ev.prompt.name)) continue;
@@ -334,7 +334,7 @@ promptAutomationsApi.post("/prompt-automations/:id/test", async (c) => {
     id: "test-prompt", name: "gatelane-test", version: 1, type: "text", prompt: "This is a test event from gatelane.",
     config: {}, labels: ["latest"], tags: [], commitMessage: "test", createdBy: null, createdAt: ts, updatedAt: ts, resolutionGraph: null,
   };
-  await deliver(c.env, toAutomation(row), promptPayload("created", sample, crypto.randomUUID(), ts));
+  await deliver(c.env, toAutomation(row), promptPayload("created", sample, crypto.randomUUID(), ts, projectOf(c)));
   const last = await c.env.DB.prepare(
     "SELECT status, http_status, error, attempts FROM prompt_automation_executions WHERE automation_id = ? ORDER BY created_at DESC LIMIT 1",
   ).bind(row.id).first<Row>();

@@ -22,6 +22,7 @@ import {
   type CanaryVariant,
 } from "@lanefoundry/gatelane-engine/canary";
 import type { Env } from "./types.js";
+import { isInstanceToken } from "./auth.js";
 
 export const canarySplitApi = new Hono<{ Bindings: Env }>();
 
@@ -44,7 +45,7 @@ export interface SplitCanaryRow {
 function authed(c: { req: { header: (n: string) => string | undefined }; env: Env }, headerName = "Authorization") {
   const raw = c.req.header(headerName);
   const token = headerName === "Authorization" ? raw?.replace(/^Bearer /, "") : raw;
-  return token !== undefined && token === c.env.GATELANE_CAPTURE_TOKEN;
+  return isInstanceToken(c.env, token);
 }
 
 async function load(db: D1Database, id: string): Promise<SplitCanaryRow | null> {

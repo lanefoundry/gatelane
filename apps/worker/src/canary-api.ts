@@ -1,13 +1,13 @@
 import { Hono } from "hono";
 import { parseCanaryRule } from "@lanefoundry/gatelane-engine/canary";
-import { requireToken, type AppEnv } from "./auth.js";
+import { isInstanceToken, requireToken, type AppEnv } from "./auth.js";
 import type { Env } from "./types.js";
 
 export const canaryApi = new Hono<AppEnv>();
 
 function requireAuth(c: { req: { header: (name: string) => string | undefined }; env: Env }) {
   const token = c.req.header("Authorization")?.replace("Bearer ", "");
-  return token === c.env.GATELANE_CAPTURE_TOKEN;
+  return isInstanceToken(c.env, token);
 }
 
 function parseJson(v: unknown, fallback: unknown) {
