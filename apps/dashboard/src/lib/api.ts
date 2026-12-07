@@ -317,6 +317,26 @@ export const addEvalDatasetItem = (name: string, body: { input?: unknown; expect
   sendJson<{ id: string }>("POST", `/v1/eval-datasets/${encodeURIComponent(name)}/items`, body);
 export const setEvalDatasetItemStatus = (name: string, id: string, status: "ACTIVE" | "ARCHIVED") =>
   sendJson<{ id: string }>("PATCH", `/v1/eval-datasets/${encodeURIComponent(name)}/items/${encodeURIComponent(id)}`, { status });
+export interface DatasetRunStats {
+  id: string; name: string; description: string | null; createdAt: string;
+  itemCount: number; avgLatencyMs: number | null; totalCostUsd: number | null;
+  scores: Record<string, { avg: number; count: number }>;
+  [k: string]: unknown;
+}
+export interface DatasetRunCell {
+  traceId: string; observationId: string | null; traceFound: boolean; output: unknown;
+  latencyMs: number | null; costUsd: number | null; scores: Record<string, unknown>;
+}
+export interface DatasetRunComparison {
+  runs: DatasetRunStats[];
+  items: Array<{ id: string; input: unknown; expectedOutput: unknown; status: string; runs: Record<string, DatasetRunCell | null> }>;
+}
+export const getEvalDatasetRuns = (name: string) =>
+  fetchJson<{ runs: DatasetRunStats[] }>(`/v1/eval-datasets/${encodeURIComponent(name)}/runs`);
+export const compareEvalDatasetRuns = (name: string, runs: string[]) =>
+  fetchJson<DatasetRunComparison>(`/v1/eval-datasets/${encodeURIComponent(name)}/runs/compare?runs=${runs.map(encodeURIComponent).join(",")}`);
+export const deleteEvalDatasetRun = (name: string, run: string) =>
+  sendJson<null>("DELETE", `/v1/eval-datasets/${encodeURIComponent(name)}/runs/${encodeURIComponent(run)}`);
 export const freezeEvalDataset = (name: string) =>
   sendJson<{ id: string; contentHash: string; itemCount: number; reused: boolean }>("POST", `/v1/eval-datasets/${encodeURIComponent(name)}/freeze`);
 
