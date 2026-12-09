@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { LangfuseClient } from "@langfuse/client";
 import worker from "../../apps/worker/src/worker.js";
 import { createD1 } from "../helpers/d1-sqlite.js";
+import { seedRunsFixture, type ExpectedRunStats } from "../helpers/dataset-runs-fixture.js";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- loose JSON for assertions
 type Json = any;
@@ -298,6 +299,151 @@ describe("dataset runs", () => {
     expect((await call("DELETE", "/v1/eval-datasets/qa", a.key)).status).toBe(204);
     const runs = await env.DB.prepare("SELECT (SELECT COUNT(*) FROM dataset_runs) + (SELECT COUNT(*) FROM dataset_run_items) AS n").first<{ n: number }>();
     expect(runs!.n).toBe(0);
+  });
+});
+
+describe("dataset run stats at scale", () => {
+  /** A project with an API key and a fixture dataset of `runs` runs seeded straight into the database. */
+  async function fixture(runs: number, items = 20) {
+    const a = await project("alpha");
+    const fx = seedRunsFixture(env.DB, { projectId: a.id, runs, items, observationsPerTrace: 6, noiseTraces: 30 });
+    return { a, fx };
+  }
+
+  function expectStats(actual: Json[], expected: ExpectedRunStats[]) {
+    expect(actual.map((r) => r.name)).toEqual(expected.map((r) => r.name));
+    actual.forEach((r, i) => {
+      const e = expected[i]!;
+      expect(r.itemCount).toBe(e.itemCount);
+      // julianday() arithmetic can land a hair off the exact millisecond.
+      if (e.avgLatencyMs === null) expect(r.avgLatencyMs).toBeNull();
+      else expect(Math.abs(r.avgLatencyMs - e.avgLatencyMs)).toBeLessThanOrEqual(1);
+      if (e.totalCostUsd === null) expect(r.totalCostUsd).toBeNull();
+      else expect(r.totalCostUsd).toBeCloseTo(e.totalCostUsd, 9);
+      expect(Object.keys(r.scores).sort()).toEqual(Object.keys(e.scores).sort());
+      for (const [n, sc] of Object.entries(e.scores)) {
+        expect(r.scores[n].count).toBe(sc.count);
+        expect(r.scores[n].avg).toBeCloseTo(sc.avg, 9);
+      }
+    });
+  }
+
+  /** The pre-pagination statements (correlated subqueries per linked trace), kept as a reference for the aggregates. */
+  function previousImplementation(projectId: string, datasetId: string) {
+    const runIds = "(SELECT id FROM dataset_runs WHERE project_id = ? AND dataset_id = ?)";
+    const traces = `(SELECT DISTINCT run_id, trace_id FROM dataset_run_items WHERE project_id = ? AND run_id IN ${runIds})`;
+    const q = (sql: string, ...p: unknown[]) => env.DB.raw.prepare(sql).all(...(p as never[])) as Json[];
+    const counts = q(`SELECT run_id, COUNT(DISTINCT dataset_item_id) AS n FROM dataset_run_items WHERE project_id = ? AND run_id IN ${runIds} GROUP BY run_id`,
+      projectId, projectId, datasetId);
+    const stats = q(`SELECT x.run_id, AVG(x.latency_ms) AS avg_latency_ms, SUM(x.cost) AS total_cost FROM (
+        SELECT d.run_id,
+          (SELECT (julianday(MAX(o.end_time)) - julianday(MIN(o.start_time))) * 86400000.0 FROM observations o WHERE o.project_id = ? AND o.trace_id = d.trace_id) AS latency_ms,
+          (SELECT SUM(o.cost_usd) FROM observations o WHERE o.project_id = ? AND o.trace_id = d.trace_id) AS cost
+        FROM ${traces} d) x GROUP BY x.run_id`, projectId, projectId, projectId, projectId, datasetId);
+    const scores = q(`SELECT d.run_id, sc.name, AVG(sc.value) AS avg, COUNT(*) AS n
+        FROM ${traces} d JOIN scores sc ON sc.trace_id = d.trace_id AND sc.project_id = ?
+        WHERE sc.value IS NOT NULL AND sc.data_type <> 'CATEGORICAL' GROUP BY d.run_id, sc.name`, projectId, projectId, datasetId, projectId);
+    const runs = q("SELECT * FROM dataset_runs WHERE project_id = ? AND dataset_id = ? ORDER BY created_at DESC LIMIT 200", projectId, datasetId);
+    return runs.map((r) => {
+      const st = stats.find((x) => x.run_id === r.id);
+      return {
+        name: r.name, itemCount: Number(counts.find((x) => x.run_id === r.id)?.n ?? 0),
+        avgLatencyMs: st?.avg_latency_ms == null ? null : Math.round(st.avg_latency_ms),
+        totalCostUsd: st?.total_cost ?? null,
+        scores: Object.fromEntries(scores.filter((x) => x.run_id === r.id).map((x) => [x.name, { avg: x.avg, count: x.n }])),
+      };
+    });
+  }
+
+  it("reports the same per-run aggregates as the previous implementation and the fixture, page by page", async () => {
+    const { a, fx } = await fixture(12);
+    const all = await call("GET", `/v1/eval-datasets/${fx.datasetName}/runs`, a.key);
+    expect(all.status).toBe(200);
+    expect(all.json.meta).toEqual({ page: 1, limit: 50, totalItems: 12, totalPages: 1 });
+    expectStats(all.json.runs, fx.expected);
+    const previous = previousImplementation(a.id, fx.datasetId);
+    all.json.runs.forEach((r: Json, i: number) => {
+      const p = previous[i]!;
+      expect({ name: r.name, itemCount: r.itemCount, avgLatencyMs: r.avgLatencyMs }).toEqual({ name: p.name, itemCount: p.itemCount, avgLatencyMs: p.avgLatencyMs });
+      if (p.totalCostUsd === null) expect(r.totalCostUsd).toBeNull();
+      else expect(r.totalCostUsd).toBeCloseTo(p.totalCostUsd, 12);
+      expect(Object.keys(r.scores).sort()).toEqual(Object.keys(p.scores).sort());
+      for (const [n, sc] of Object.entries(p.scores) as Array<[string, { avg: number; count: number }]>) {
+        expect(r.scores[n]).toEqual({ avg: expect.closeTo(sc.avg, 12), count: sc.count });
+      }
+    });
+    // Run 0 links traces without observations: no latency / cost / scores, but its items count.
+    expect(all.json.runs.at(-1)).toMatchObject({ name: "run-000", itemCount: 20, avgLatencyMs: null, totalCostUsd: null, scores: {} });
+
+    const pages: Json[] = [];
+    for (let page = 1; page <= 3; page++) {
+      const r = await call("GET", `/v1/eval-datasets/${fx.datasetName}/runs?page=${page}&limit=5`, a.key);
+      expect(r.json.meta).toEqual({ page, limit: 5, totalItems: 12, totalPages: 3 });
+      pages.push(...r.json.runs);
+    }
+    expectStats(pages, fx.expected);
+  });
+
+  it("paginates runs: 50 by default, at most 100, empty past the last page", async () => {
+    const { a, fx } = await fixture(120, 2);
+    const path = `/v1/eval-datasets/${fx.datasetName}/runs`;
+    const first = await call("GET", path, a.key);
+    expect(first.json.runs).toHaveLength(50);
+    expect(first.json.runs[0].name).toBe("run-119"); // newest first
+    expect(first.json.meta).toEqual({ page: 1, limit: 50, totalItems: 120, totalPages: 3 });
+    const third = await call("GET", `${path}?page=3`, a.key);
+    expect(third.json.runs.map((r: Json) => r.name)).toEqual(fx.expected.slice(100).map((r) => r.name));
+    expect((await call("GET", `${path}?limit=1000`, a.key)).json.runs).toHaveLength(100);
+    expect((await call("GET", `${path}?limit=abc&page=-2`, a.key)).json.meta).toMatchObject({ page: 1, limit: 50 });
+    const past = await call("GET", `${path}?page=9`, a.key);
+    expect(past.status).toBe(200);
+    expect(past.json).toEqual({ runs: [], meta: { page: 9, limit: 50, totalItems: 120, totalPages: 3 } });
+  });
+
+  it("compares runs on the fixture: per-item latency and cost match each linked trace", async () => {
+    const { a, fx } = await fixture(6);
+    const cmp = await call("GET", `/v1/eval-datasets/${fx.datasetName}/runs/compare?runs=run-005,run-000`, a.key);
+    expect(cmp.status).toBe(200);
+    expectStats(cmp.json.runs, fx.expected.filter((r) => ["run-005", "run-000"].includes(r.name)));
+    expect(cmp.json.items).toHaveLength(20);
+    for (const item of cmp.json.items) {
+      for (const run of ["run-005", "run-000"]) {
+        const cell = item.runs[run];
+        const e = fx.traces.get(cell.traceId)!;
+        if (e.latencyMs === null) expect(cell.latencyMs).toBeNull();
+        else expect(Math.abs(cell.latencyMs - e.latencyMs)).toBeLessThanOrEqual(1);
+        if (e.costUsd === null) expect(cell.costUsd).toBeNull();
+        else expect(cell.costUsd).toBeCloseTo(e.costUsd, 9);
+      }
+      expect(Object.keys(item.runs["run-005"].scores).sort()).toEqual(["accuracy", "helpful", "label"]);
+      expect(item.runs["run-000"].scores).toEqual({});
+    }
+  });
+
+  it("reads observations and scores through the (project_id, trace_id) indexes", async () => {
+    const { a, fx } = await fixture(3, 3);
+    const seen: Array<{ sql: string; params: unknown[] }> = [];
+    const prepare = env.DB.prepare;
+    env.DB.prepare = ((sql: string) => {
+      const st = prepare(sql);
+      const bind = st.bind.bind(st);
+      st.bind = ((...params: unknown[]) => { seen.push({ sql, params }); return bind(...params); }) as typeof st.bind;
+      return st;
+    }) as typeof prepare;
+    expect((await call("GET", `/v1/eval-datasets/${fx.datasetName}/runs`, a.key)).status).toBe(200);
+    expect((await call("GET", `/v1/eval-datasets/${fx.datasetName}/runs/compare?runs=run-001,run-002`, a.key)).status).toBe(200);
+    env.DB.prepare = prepare;
+
+    const plans = seen
+      .filter(({ sql }) => /\b(o|sc)\.trace_id\b|FROM scores/.test(sql))
+      .map(({ sql, params }) => (env.DB.raw.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...(params as never[])) as Array<{ detail: string }>)
+        .map((r) => r.detail).join("\n"));
+    expect(plans.length).toBeGreaterThanOrEqual(4);
+    for (const plan of plans) {
+      // Never a walk over every observation / score of the project per trace.
+      expect(plan).not.toMatch(/idx_observations_project_start|idx_scores_project_ts|SCAN (o|sc|observations|scores)\b/);
+      expect(plan).toMatch(/idx_(observations|scores)_project_trace/);
+    }
   });
 });
 

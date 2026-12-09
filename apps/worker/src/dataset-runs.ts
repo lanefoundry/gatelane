@@ -133,18 +133,14 @@ export function deleteRunsStatements(env: Env, ds: Row) {
 // --- run statistics ----------------------------------------------------------------
 
 /** Trace latency like the trace list's `latencyMs`: latest observation end minus earliest start. */
-const TRACE_LATENCY_MS = `(SELECT (julianday(MAX(o.end_time)) - julianday(MIN(o.start_time))) * 86400000.0
-  FROM observations o WHERE o.project_id = ? AND o.trace_id = %T)`;
-const TRACE_COST_USD = "(SELECT SUM(o.cost_usd) FROM observations o WHERE o.project_id = ? AND o.trace_id = %T)";
+const LATENCY_MS = "(julianday(MAX(o.end_time)) - julianday(MIN(o.start_time))) * 86400000.0";
 
-/** `run_id IN (…)` restricted to a dataset's runs, optionally by name; returns SQL and its parameters. */
-function runFilter(projectId: string, ds: Row, names?: string[]): [string, unknown[]] {
-  const byName = names ? ` AND name IN (${names.map(() => "?").join(", ")})` : "";
-  return [
-    `(SELECT id FROM dataset_runs WHERE project_id = ? AND dataset_id = ?${byName})`,
-    [projectId, ds.id, ...(names ?? [])],
-  ];
-}
+/** Run ids passed as one JSON array parameter, so a page of runs never nears D1's 100 bound parameters. */
+const RUN_IDS = "SELECT value FROM json_each(?)";
+
+/** Default and largest page of runs in listRunsWithStats. */
+export const DEFAULT_RUNS_LIMIT = 50;
+export const MAX_RUNS_LIMIT = 100;
 
 const roundMs = (v: unknown) => (v === null || v === undefined ? null : Math.round(Number(v)));
 
@@ -154,55 +150,78 @@ export interface RunStats {
   scores: Record<string, { avg: number; count: number }>;
 }
 
-/**
- * A dataset's runs (newest first, at most 200), optionally only those named,
- * with per-run aggregates over the linked traces. Four small grouped queries,
- * each bounded by the dataset's run ids through a subquery.
- */
-export async function listRunsWithStats(env: Env, projectId: string, ds: Row, names?: string[]): Promise<RunStats[]> {
-  const [runIds, runParams] = runFilter(projectId, ds, names);
-  const { results: runs } = await env.DB.prepare(
-    `SELECT * FROM dataset_runs WHERE id IN ${runIds} AND project_id = ? ORDER BY created_at DESC LIMIT 200`,
-  ).bind(...runParams, projectId).all<Row>();
-  if (runs.length === 0) return [];
+export interface RunsPage { page: number; limit: number; totalItems: number; totalPages: number }
 
-  const traces = `(SELECT DISTINCT run_id, trace_id FROM dataset_run_items WHERE project_id = ? AND run_id IN ${runIds})`;
-  const [counts, traceStats, scores] = await Promise.all([
+/**
+ * One page of a dataset's runs (newest first; page from 1, limit default 50,
+ * at most 100), optionally only those named, with per-run aggregates over the
+ * linked traces. Aggregates are computed for the returned page only: three
+ * grouped queries keyed by the page's run ids, each reading the run items by
+ * idx_dataset_run_items_run and observations / scores by (project_id, trace_id).
+ */
+export async function listRunsWithStats(
+  env: Env, projectId: string, ds: Row, opts: { names?: string[]; page?: number; limit?: number } = {},
+): Promise<{ runs: RunStats[]; meta: RunsPage }> {
+  const page = Math.max(Math.trunc(opts.page ?? 1) || 1, 1);
+  const limit = Math.min(Math.max(Math.trunc(opts.limit ?? DEFAULT_RUNS_LIMIT) || DEFAULT_RUNS_LIMIT, 1), MAX_RUNS_LIMIT);
+  const byName = opts.names ? ` AND name IN (${opts.names.map(() => "?").join(", ")})` : "";
+  const where = `project_id = ? AND dataset_id = ?${byName}`;
+  const params = [projectId, ds.id, ...(opts.names ?? [])];
+  const [total, rows] = await Promise.all([
+    env.DB.prepare(`SELECT COUNT(*) AS n FROM dataset_runs WHERE ${where}`).bind(...params).first<Row>(),
+    env.DB.prepare(`SELECT * FROM dataset_runs WHERE ${where} ORDER BY created_at DESC, id LIMIT ? OFFSET ?`)
+      .bind(...params, limit, (page - 1) * limit).all<Row>(),
+  ]);
+  const totalItems = Number(total?.n ?? 0);
+  const meta = { page, limit, totalItems, totalPages: Math.ceil(totalItems / limit) };
+  const runs = rows.results;
+  if (runs.length === 0) return { runs: [], meta };
+
+  const ids = JSON.stringify(runs.map((r) => r.id));
+  const linked = `SELECT DISTINCT run_id, trace_id FROM dataset_run_items WHERE project_id = ? AND run_id IN (${RUN_IDS})`;
+  const [counts, stats, scores] = await Promise.all([
     env.DB.prepare(
-      `SELECT run_id, COUNT(DISTINCT dataset_item_id) AS n FROM dataset_run_items WHERE project_id = ? AND run_id IN ${runIds} GROUP BY run_id`,
-    ).bind(projectId, ...runParams).all<Row>(),
+      `SELECT run_id, COUNT(DISTINCT dataset_item_id) AS n FROM dataset_run_items WHERE project_id = ? AND run_id IN (${RUN_IDS}) GROUP BY run_id`,
+    ).bind(projectId, ids).all<Row>(),
+    // Per linked trace, one index range of its observations (no correlated subquery per trace); then per run.
     env.DB.prepare(
-      `SELECT x.run_id, AVG(x.latency_ms) AS avg_latency_ms, SUM(x.cost) AS total_cost FROM (
-         SELECT d.run_id, ${TRACE_LATENCY_MS.replace("%T", "d.trace_id")} AS latency_ms, ${TRACE_COST_USD.replace("%T", "d.trace_id")} AS cost
-         FROM ${traces} d
-       ) x GROUP BY x.run_id`,
-    ).bind(projectId, projectId, projectId, ...runParams).all<Row>(),
+      `WITH d AS (${linked})
+       SELECT t.run_id, AVG(t.latency_ms) AS avg_latency_ms, SUM(t.cost) AS total_cost FROM (
+         SELECT d.run_id, ${LATENCY_MS} AS latency_ms, SUM(o.cost_usd) AS cost
+         FROM d LEFT JOIN observations o ON o.project_id = ? AND o.trace_id = d.trace_id
+         GROUP BY d.run_id, d.trace_id
+       ) t GROUP BY t.run_id`,
+    ).bind(projectId, ids, projectId).all<Row>(),
     env.DB.prepare(
-      `SELECT d.run_id, sc.name, AVG(sc.value) AS avg, COUNT(*) AS n
-       FROM ${traces} d JOIN scores sc ON sc.trace_id = d.trace_id AND sc.project_id = ?
+      `WITH d AS (${linked})
+       SELECT d.run_id, sc.name, AVG(sc.value) AS avg, COUNT(*) AS n
+       FROM d JOIN scores sc ON sc.project_id = ? AND sc.trace_id = d.trace_id
        WHERE sc.value IS NOT NULL AND sc.data_type <> 'CATEGORICAL'
        GROUP BY d.run_id, sc.name ORDER BY sc.name`,
-    ).bind(projectId, ...runParams, projectId).all<Row>(),
+    ).bind(projectId, ids, projectId).all<Row>(),
   ]);
   const countOf = new Map(counts.results.map((r) => [r.run_id, Number(r.n)]));
-  const statsOf = new Map(traceStats.results.map((r) => [r.run_id, r]));
+  const statsOf = new Map(stats.results.map((r) => [r.run_id, r]));
   const scoresOf = new Map<unknown, RunStats["scores"]>();
   for (const r of scores.results) {
     const m = scoresOf.get(r.run_id) ?? {};
     m[String(r.name)] = { avg: Number(r.avg), count: Number(r.n) };
     scoresOf.set(r.run_id, m);
   }
-  return runs.map((r) => {
-    const st = statsOf.get(r.id);
-    return {
-      id: r.id, name: r.name, description: r.description ?? null, metadata: json(r.metadata, {}),
-      createdAt: r.created_at, updatedAt: r.updated_at,
-      itemCount: countOf.get(r.id) ?? 0,
-      avgLatencyMs: roundMs(st?.avg_latency_ms),
-      totalCostUsd: st?.total_cost === null || st?.total_cost === undefined ? null : Number(st.total_cost),
-      scores: scoresOf.get(r.id) ?? {},
-    };
-  });
+  return {
+    meta,
+    runs: runs.map((r) => {
+      const st = statsOf.get(r.id);
+      return {
+        id: r.id, name: r.name, description: r.description ?? null, metadata: json(r.metadata, {}),
+        createdAt: r.created_at, updatedAt: r.updated_at,
+        itemCount: countOf.get(r.id) ?? 0,
+        avgLatencyMs: roundMs(st?.avg_latency_ms),
+        totalCostUsd: st?.total_cost === null || st?.total_cost === undefined ? null : Number(st.total_cost),
+        scores: scoresOf.get(r.id) ?? {},
+      };
+    }),
+  };
 }
 
 /**
@@ -214,46 +233,53 @@ export async function compareRuns(env: Env, projectId: string, ds: Row, names: s
   const unique = [...new Set(names.map((n) => n.trim()).filter(Boolean))];
   if (unique.length === 0) throw new ValidationError("runs is required (comma-separated run names)");
   if (unique.length > MAX_COMPARE_RUNS) throw new ValidationError(`at most ${MAX_COMPARE_RUNS} runs can be compared`);
-  const runs = await listRunsWithStats(env, projectId, ds, unique);
+  const { runs } = await listRunsWithStats(env, projectId, ds, { names: unique, limit: MAX_COMPARE_RUNS });
   const missing = unique.filter((n) => !runs.some((r) => r.name === n));
   if (missing.length) throw new NotFound(`run "${missing[0]}" not found in dataset "${String(ds.name)}"`);
   const runName = new Map(runs.map((r) => [r.id, String(r.name)]));
 
-  const [runIds, runParams] = runFilter(projectId, ds, unique);
-  const [links, scores, items] = await Promise.all([
+  const ids = JSON.stringify(runs.map((r) => r.id));
+  const linkedTraces = `SELECT trace_id FROM dataset_run_items WHERE project_id = ? AND run_id IN (${RUN_IDS})`;
+  const [links, traceStats, scores, items] = await Promise.all([
     env.DB.prepare(
       `SELECT ri.run_id, ri.dataset_item_id, ri.trace_id, ri.observation_id,
-         t.output AS trace_output, t.id AS known_trace, o.output AS observation_output,
-         ${TRACE_LATENCY_MS.replace("%T", "ri.trace_id")} AS latency_ms, ${TRACE_COST_USD.replace("%T", "ri.trace_id")} AS cost
+         t.output AS trace_output, t.id AS known_trace, o.output AS observation_output
        FROM dataset_run_items ri
        LEFT JOIN traces t ON t.id = ri.trace_id AND t.project_id = ri.project_id
        LEFT JOIN observations o ON o.id = ri.observation_id AND o.project_id = ri.project_id
-       WHERE ri.project_id = ? AND ri.run_id IN ${runIds}
+       WHERE ri.project_id = ? AND ri.run_id IN (${RUN_IDS})
        ORDER BY ri.created_at ASC, ri.rowid ASC`,
-    ).bind(projectId, projectId, projectId, ...runParams).all<Row>(),
+    ).bind(projectId, ids).all<Row>(),
+    // Latency and cost per linked trace in one grouped pass over their observations.
     env.DB.prepare(
-      `SELECT trace_id, name, value, string_value FROM scores
-       WHERE project_id = ? AND trace_id IN (SELECT trace_id FROM dataset_run_items WHERE project_id = ? AND run_id IN ${runIds})
-       ORDER BY timestamp ASC`,
-    ).bind(projectId, projectId, ...runParams).all<Row>(),
+      `SELECT o.trace_id, ${LATENCY_MS} AS latency_ms, SUM(o.cost_usd) AS cost
+       FROM observations o WHERE o.project_id = ? AND o.trace_id IN (${linkedTraces}) GROUP BY o.trace_id`,
+    ).bind(projectId, projectId, ids).all<Row>(),
+    // Sorted in JS: an SQL ORDER BY timestamp makes SQLite walk idx_scores_project_ts over every score of the project.
+    env.DB.prepare(
+      `SELECT trace_id, name, value, string_value, timestamp FROM scores WHERE project_id = ? AND trace_id IN (${linkedTraces})`,
+    ).bind(projectId, projectId, ids).all<Row>(),
     env.DB.prepare("SELECT * FROM eval_dataset_items WHERE project_id = ? AND dataset_id = ? ORDER BY created_at ASC, rowid ASC")
       .bind(projectId, ds.id).all<Row>(),
   ]);
 
   const scoresOf = new Map<unknown, Record<string, unknown>>();
-  for (const r of scores.results) {
+  const byTime = scores.results.sort((x, y) => (String(x.timestamp) < String(y.timestamp) ? -1 : String(x.timestamp) > String(y.timestamp) ? 1 : 0));
+  for (const r of byTime) {
     const m = scoresOf.get(r.trace_id) ?? {};
     m[String(r.name)] = r.value ?? r.string_value ?? null; // latest wins
     scoresOf.set(r.trace_id, m);
   }
+  const statsOf = new Map(traceStats.results.map((r) => [r.trace_id, r]));
   type Cell = { traceId: unknown; observationId: unknown; traceFound: boolean; output: unknown; latencyMs: number | null; costUsd: number | null; scores: Record<string, unknown> };
   const cells = new Map<unknown, Record<string, Cell>>();
   for (const l of links.results) {
     const byRun = cells.get(l.dataset_item_id) ?? {};
+    const st = statsOf.get(l.trace_id);
     byRun[runName.get(l.run_id)!] = {
       traceId: l.trace_id, observationId: l.observation_id ?? null, traceFound: l.known_trace != null,
       output: json(l.observation_id && l.observation_output != null ? l.observation_output : l.trace_output),
-      latencyMs: roundMs(l.latency_ms), costUsd: l.cost === null || l.cost === undefined ? null : Number(l.cost),
+      latencyMs: roundMs(st?.latency_ms), costUsd: st?.cost === null || st?.cost === undefined ? null : Number(st.cost),
       scores: scoresOf.get(l.trace_id) ?? {},
     };
     cells.set(l.dataset_item_id, byRun);
