@@ -534,7 +534,7 @@ pnpm verify:pack      # 把這些 tarball 裝進臨時專案並實際使用它�
 | GET / POST / PATCH | `/v1/evaluators`, `POST /v1/evaluators/:id/run`, `GET /v1/evaluators/:id/jobs` | 線上 LLM-as-judge evaluator、回補、job |
 | GET / POST | `/v1/annotation-queues`, `/v1/annotation-queues/:id/items`, `POST …/next`, `POST …/items/:itemId/complete` | 標註佇列 |
 | GET / POST / PATCH | `/v1/eval-datasets`, `/v1/eval-datasets/:name/items`, `POST …/freeze` | 可編輯的評估資料集 |
-| GET / DELETE | `/v1/eval-datasets/:name/runs`, `…/runs/compare?runs=a,b`, `DELETE …/runs/:run` | Dataset run 與彙總數據；逐項比較 |
+| GET / DELETE | `/v1/eval-datasets/:name/runs?page&limit`, `…/runs/compare?runs=a,b`, `DELETE …/runs/:run` | Dataset run 與彙總數據（新到舊，預設每頁 50 筆，`meta` 帶總數）；逐項比較 |
 | GET / POST / DELETE | `/api/public/v2/datasets[/:name]`, `/api/public/dataset-items[/:id]`, `/api/public/dataset-run-items`, `/api/public/datasets/:name/runs[/:run]` | Langfuse dataset、item 與 dataset run API |
 | GET / POST / DELETE | `/v1/model-prices` | 自訂模型價格（input、output，可選 cache read / cache write，USD / 1M tokens） |
 

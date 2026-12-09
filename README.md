@@ -599,7 +599,7 @@ Evals:
 | GET / POST / PATCH | `/v1/evaluators`, `POST /v1/evaluators/:id/run`, `GET /v1/evaluators/:id/jobs` | Online LLM-as-judge evaluators, backfill, jobs |
 | GET / POST | `/v1/annotation-queues`, `/v1/annotation-queues/:id/items`, `POST …/next`, `POST …/items/:itemId/complete` | Annotation queues |
 | GET / POST / PATCH | `/v1/eval-datasets`, `/v1/eval-datasets/:name/items`, `POST …/freeze` | Editable eval datasets |
-| GET / DELETE | `/v1/eval-datasets/:name/runs`, `…/runs/compare?runs=a,b`, `DELETE …/runs/:run` | Dataset runs with aggregates; per-item comparison |
+| GET / DELETE | `/v1/eval-datasets/:name/runs?page&limit`, `…/runs/compare?runs=a,b`, `DELETE …/runs/:run` | Dataset runs with aggregates (newest first, 50 per page by default, `meta` carries totals); per-item comparison |
 | GET / POST / DELETE | `/api/public/v2/datasets[/:name]`, `/api/public/dataset-items[/:id]`, `/api/public/dataset-run-items`, `/api/public/datasets/:name/runs[/:run]` | Langfuse dataset, item and dataset-run API |
 | GET / POST / DELETE | `/v1/model-prices` | Custom model prices (input, output, optional cache read / cache write, USD per 1M tokens) |
 

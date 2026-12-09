@@ -9,7 +9,7 @@
  *   POST            /v1/eval-datasets/:name/items        add item (or copy from a trace / observation); an existing id is updated
  *   PATCH           /v1/eval-datasets/:name/items/:id    edit or archive an item
  *   POST            /v1/eval-datasets/:name/freeze       → immutable `datasets` row for the gate
- *   GET             /v1/eval-datasets/:name/runs         runs with item count, avg latency, total cost, avg per score
+ *   GET             /v1/eval-datasets/:name/runs         runs (newest first, ?page&limit, default 50) with item count, avg latency, total cost, avg per score
  *   GET             /v1/eval-datasets/:name/runs/compare?runs=a,b   aggregates + per-item side by side
  *   DELETE          /v1/eval-datasets/:name/runs/:run    delete a run and its items
  *   GET|POST        /v1/score-configs
@@ -239,7 +239,8 @@ evalApi.post("/eval-datasets/:name/freeze", async (c) => {
 
 evalApi.get("/eval-datasets/:name/runs", async (c) => {
   const ds = await datasetByName(c.env, projectOf(c), c.req.param("name"));
-  return c.json({ runs: await listRunsWithStats(c.env, projectOf(c), ds) });
+  const int = (v: string | undefined) => (v === undefined ? undefined : Number.parseInt(v, 10));
+  return c.json(await listRunsWithStats(c.env, projectOf(c), ds, { page: int(c.req.query("page")), limit: int(c.req.query("limit")) }));
 });
 
 evalApi.get("/eval-datasets/:name/runs/compare", async (c) => {

@@ -331,8 +331,9 @@ export interface DatasetRunComparison {
   runs: DatasetRunStats[];
   items: Array<{ id: string; input: unknown; expectedOutput: unknown; status: string; runs: Record<string, DatasetRunCell | null> }>;
 }
-export const getEvalDatasetRuns = (name: string) =>
-  fetchJson<{ runs: DatasetRunStats[] }>(`/v1/eval-datasets/${encodeURIComponent(name)}/runs`);
+export interface DatasetRunsPage { page: number; limit: number; totalItems: number; totalPages: number }
+export const getEvalDatasetRuns = (name: string, page = 1) =>
+  fetchJson<{ runs: DatasetRunStats[]; meta?: DatasetRunsPage }>(`/v1/eval-datasets/${encodeURIComponent(name)}/runs?page=${page}`);
 export const compareEvalDatasetRuns = (name: string, runs: string[]) =>
   fetchJson<DatasetRunComparison>(`/v1/eval-datasets/${encodeURIComponent(name)}/runs/compare?runs=${runs.map(encodeURIComponent).join(",")}`);
 export const deleteEvalDatasetRun = (name: string, run: string) =>

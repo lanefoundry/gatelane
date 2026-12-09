@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Layout } from "../components/Layout";
 import { DataTable } from "../components/DataTable";
@@ -150,7 +150,11 @@ const fmtScore = (v: unknown) => (typeof v === "number" ? (Number.isInteger(v) ?
 function DatasetRunsSection({ name }: { name: string }) {
   const queryClient = useQueryClient();
   const key = ["eval-dataset-runs", name];
-  const { data, isLoading, error } = useQuery({ queryKey: key, queryFn: () => getEvalDatasetRuns(name) });
+  const [page, setPage] = useState(1);
+  const { data, isLoading, error } = useQuery({ queryKey: [...key, page], queryFn: () => getEvalDatasetRuns(name, page) });
+  const totalPages = Math.max(data?.meta?.totalPages ?? 1, 1);
+  // Deleting the last run of the last page: step back to a page that has runs.
+  useEffect(() => { if (page > totalPages) setPage(totalPages); }, [page, totalPages]);
   const [picked, setPicked] = useState<string[]>([]);
   const remove = useMutation({
     mutationFn: (run: string) => deleteEvalDatasetRun(name, run),
@@ -210,6 +214,13 @@ function DatasetRunsSection({ name }: { name: string }) {
             ]}
             rows={runs}
           />
+          {totalPages > 1 && (
+            <div style={{ display: "flex", gap: 8, alignItems: "center", margin: "8px 0" }}>
+              <button type="button" style={inputStyle} disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button>
+              <span style={{ fontSize: 13, color: "#6b7280" }}>Page {page} of {totalPages}</span>
+              <button type="button" style={inputStyle} disabled={page >= totalPages} onClick={() => setPage(page + 1)}>Next</button>
+            </div>
+          )}
           {remove.error && <div style={{ color: "#dc2626", fontSize: 13 }}>{String(remove.error)}</div>}
           {picked.length === 2 && <RunComparison name={name} runs={picked} />}
         </>

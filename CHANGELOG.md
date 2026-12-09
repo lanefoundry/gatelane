@@ -248,6 +248,14 @@ stamps it into every `package.json` and into the Python `pyproject.toml`.
   the garak / PyRIT / Promptfoo integration marked not implemented.
 
 ### Fixed
+- Worker: `GET /v1/eval-datasets/:name/runs` no longer overloads D1 once a
+  dataset has dozens of runs (it took ~10 s and then failed with "D1 DB is
+  overloaded"). Per-trace latency / cost are computed in one grouped pass per
+  page instead of correlated subqueries that walked every observation of the
+  project per linked trace; new indexes on `observations(project_id, trace_id)`
+  and `scores(project_id, trace_id)` (migration 0021). The run list is paginated
+  (`?page&limit`, 50 by default, at most 100, `meta` with totals; `runs` is
+  unchanged) and the dashboard pages through it.
 - Worker: a `null` or non-object ingestion/OTLP body returns 400 instead of
   500; a bad item in a batch fails alone (207) instead of losing the batch.
 - Worker: invalid observation `level` and score `source` are rejected; a score
