@@ -136,20 +136,19 @@ function assertOwner(prev: Row | null | undefined, projectId: string, kind: stri
  * events for the same id from overwriting each other: the Langfuse SDKs send a
  * trace's create and its later update in separate, parallel batches.
  */
-async function atomicUpsert(
+function prepareUpsert(
   env: Env,
   table: "traces" | "observations",
   insert: Record<string, unknown>,
   update: string[],
-  kind: string,
-  id: string,
-): Promise<void> {
+  guard = "1",
+  params: unknown[] = [],
+): D1PreparedStatement {
   const cols = Object.keys(insert);
-  const sql = `INSERT INTO ${table} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})
+  const sql = `INSERT INTO ${table} (${cols.join(", ")}) SELECT ${cols.map(() => "?").join(", ")} WHERE ${guard}
      ON CONFLICT(id) DO UPDATE SET ${[...update, "updated_at = excluded.updated_at"].join(", ")}
      WHERE ${table}.project_id = excluded.project_id`;
-  const r = await env.DB.prepare(sql).bind(...cols.map((c) => insert[c] ?? null)).run();
-  if (!r.meta.changes) throw new ProjectConflictError(kind, id);
+  return env.DB.prepare(sql).bind(...cols.map((c) => insert[c] ?? null), ...params);
 }
 
 /** `col = excluded.col` for each column whose value the event provided. */
@@ -160,6 +159,11 @@ function provided(pairs: Array<[string, unknown]>): string[] {
 const mergeJson = (table: string, col: string) => `${col} = json_patch(COALESCE(${table}.${col}, '{}'), excluded.${col})`;
 
 export async function upsertTrace(env: Env, projectId: string, t: TraceInput): Promise<void> {
+  const result = await prepareTrace(env, projectId, t).run();
+  if (!result.meta.changes) throw new ProjectConflictError("trace", t.id);
+}
+
+function prepareTrace(env: Env, projectId: string, t: TraceInput) {
   const ts = nowIso();
   const values: Array<[string, unknown]> = [
     ["name", t.name], ["user_id", t.userId], ["session_id", t.sessionId], ["input", toJson(t.input)],
@@ -179,7 +183,7 @@ export async function upsertTrace(env: Env, projectId: string, t: TraceInput): P
   if (t.timestamp) {
     update.push("timestamp = CASE WHEN excluded.timestamp < traces.timestamp THEN excluded.timestamp ELSE traces.timestamp END");
   }
-  await atomicUpsert(env, "traces", {
+  return prepareUpsert(env, "traces", {
     id: t.id,
     ...Object.fromEntries(values.map(([c, v]) => [c, v ?? null])),
     tags: JSON.stringify([...new Set(t.tags ?? [])]),
@@ -189,7 +193,7 @@ export async function upsertTrace(env: Env, projectId: string, t: TraceInput): P
     created_at: ts,
     updated_at: ts,
     project_id: projectId,
-  }, update, "trace", t.id);
+  }, update);
 }
 
 /** Make sure a trace row exists for an observation or score that references it. */
@@ -205,11 +209,19 @@ export async function ensureTrace(env: Env, projectId: string, traceId: string, 
 }
 
 export async function upsertObservation(env: Env, projectId: string, o: ObservationInput): Promise<void> {
+  const stmt = prepareObservation(env, projectId, o);
+  await ensureTrace(env, projectId, o.traceId, o.startTime);
+  const result = await stmt.run();
+  if (!result.meta.changes) throw new ProjectConflictError("observation", o.id);
+  const row = await mergedObservation(env, projectId, o.id).first<Row>();
+  if (row) await finishObservation(env, projectId, o, row);
+}
+
+function prepareObservation(env: Env, projectId: string, o: ObservationInput) {
   if (o.level != null && !LEVELS.includes(o.level)) {
     throw new ValidationError(`level must be one of: ${LEVELS.join(", ")}`);
   }
   const ts = nowIso();
-  await ensureTrace(env, projectId, o.traceId, o.startTime ?? ts);
 
   const values: Array<[string, unknown]> = [
     ["trace_id", o.traceId], ["parent_observation_id", o.parentObservationId], ["type", o.type ?? undefined],
@@ -223,7 +235,7 @@ export async function upsertObservation(env: Env, projectId: string, o: Observat
   ];
   const update = provided(values);
   if (o.metadata) update.push(mergeJson("observations", "metadata"));
-  await atomicUpsert(env, "observations", {
+  return prepareUpsert(env, "observations", {
     id: o.id,
     ...Object.fromEntries(values.map(([c, v]) => [c, v ?? null])),
     type: o.type ?? "span",
@@ -234,11 +246,18 @@ export async function upsertObservation(env: Env, projectId: string, o: Observat
     created_at: ts,
     updated_at: ts,
     project_id: projectId,
-  }, update, "observation", o.id);
+  }, update, "EXISTS (SELECT 1 FROM traces WHERE id = ? AND project_id = ?)", [o.traceId, projectId]);
+}
 
-  // Work from the merged row: this event may carry only part of the observation.
-  const row = await env.DB.prepare("SELECT * FROM observations WHERE id = ?").bind(o.id).first<Row>();
-  if (!row) return;
+function mergedObservation(env: Env, projectId: string, id: string) {
+  return env.DB.prepare(`SELECT id, trace_id, type, model, tokens_in, tokens_out, usage_details,
+    start_time, cost_usd, cost_details, name, level,
+    CASE WHEN type = 'guardrail' THEN output END AS output,
+    CASE WHEN type = 'guardrail' THEN metadata END AS metadata
+    FROM observations WHERE id = ? AND project_id = ?`).bind(id, projectId);
+}
+
+async function finishObservation(env: Env, projectId: string, o: ObservationInput, row: Row) {
   const usageChanged = o.model !== undefined || o.tokensIn !== undefined || o.tokensOut !== undefined || o.usageDetails !== undefined;
   if (o.costUsd == null && row.model && (row.cost_usd === null || usageChanged)) {
     await inferAndStoreCost(env, projectId, row, o.costDetails !== undefined);
@@ -270,8 +289,10 @@ async function inferAndStoreCost(env: Env, projectId: string, row: Row, keepCost
   const costDetails = keepCostDetails && row.cost_details !== null ? row.cost_details : JSON.stringify(inferred.details);
   await env.DB.prepare(
     `UPDATE observations SET cost_usd = ?, cost_details = ?
-     WHERE id = ? AND model IS ? AND tokens_in IS ? AND tokens_out IS ? AND usage_details IS ?`,
-  ).bind(inferred.total, costDetails, row.id, row.model, tokensIn, tokensOut, row.usage_details ?? null).run();
+     WHERE id = ? AND project_id = ? AND model IS ? AND tokens_in IS ? AND tokens_out IS ? AND usage_details IS ?
+       AND cost_usd IS ? AND cost_details IS ?`,
+  ).bind(inferred.total, costDetails, row.id, projectId, row.model, tokensIn, tokensOut,
+    row.usage_details ?? null, row.cost_usd ?? null, row.cost_details ?? null).run();
 }
 
 /**
@@ -369,11 +390,23 @@ export async function insertScore(env: Env, projectId: string, s: ScoreInput): P
   const timestamp = s.timestamp ?? nowIso();
   if (s.traceId) await ensureTrace(env, projectId, s.traceId, timestamp);
 
-  await env.DB.prepare(
+  const result = await prepareScore(env, projectId, s, id, timestamp, { value, stringValue, dataType }).run();
+  if (!result.meta.changes) throw new ProjectConflictError("score", id);
+  return id;
+}
+
+function prepareScore(
+  env: Env, projectId: string, s: ScoreInput, id: string, timestamp: string,
+  { value, stringValue, dataType }: Awaited<ReturnType<typeof normalizeScore>>,
+) {
+  return env.DB.prepare(
     `INSERT OR REPLACE INTO scores
       (id, trace_id, observation_id, session_id, name, value, string_value, data_type,
        source, comment, author, metadata, timestamp, config_id, queue_id, project_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+     WHERE NOT EXISTS (SELECT 1 FROM scores WHERE id = ? AND project_id <> ?)
+       AND (? IS NULL OR EXISTS (SELECT 1 FROM traces WHERE id = ? AND project_id = ?))
+       AND NOT EXISTS (SELECT 1 FROM observations WHERE id = ? AND project_id <> ?)`,
   )
     .bind(
       id,
@@ -392,9 +425,106 @@ export async function insertScore(env: Env, projectId: string, s: ScoreInput): P
       s.configId ?? null,
       s.queueId ?? null,
       projectId,
-    )
-    .run();
-  return id;
+      id, projectId, s.traceId ?? null, s.traceId ?? null, projectId, s.observationId ?? null, projectId,
+    );
+}
+
+export type IngestionWrite =
+  | { kind: "trace"; data: TraceInput }
+  | { kind: "observation"; data: ObservationInput }
+  | { kind: "score"; data: ScoreInput };
+
+export async function writeEvent(env: Env, projectId: string, event: IngestionWrite): Promise<void> {
+  if (event.kind === "trace") return upsertTrace(env, projectId, event.data);
+  if (event.kind === "observation") return upsertObservation(env, projectId, event.data);
+  await insertScore(env, projectId, event.data);
+}
+
+// Keep the SDK's events in a single D1 round trip. Ownership is checked by
+// the writes themselves, including when a concurrent request creates the trace.
+export async function writeIngestionBatch(env: Env, projectId: string, events: IngestionWrite[]) {
+  const errors = new Map<number, unknown>();
+  const statements: D1PreparedStatement[] = [];
+  const pending: Array<{ index: number; position: number }> = [];
+  const traces = new Set<string>();
+  const ensure = (id: string, timestamp?: string | null) => {
+    if (traces.has(id)) return;
+    traces.add(id);
+    statements.push(env.DB.prepare("INSERT OR IGNORE INTO traces (id, timestamp, project_id) VALUES (?, ?, ?)")
+      .bind(id, timestamp ?? nowIso(), projectId));
+  };
+  const single = async (index: number) => {
+    try {
+      await writeEvent(env, projectId, events[index]);
+    } catch (err) {
+      errors.set(index, err);
+    }
+  };
+  const flush = async () => {
+    if (!pending.length) return;
+    const writes = pending.splice(0);
+    traces.clear();
+    let results: D1Result<Row>[];
+    try {
+      results = await env.DB.batch<Row>(statements.splice(0));
+    } catch {
+      // A failed statement rolls back the batch. A lost response may also
+      // mean the writes committed, so reuse the same IDs for individual retries.
+      console.warn("[ingestion] D1 batch failed, retrying individual events", { count: writes.length });
+      for (const { index } of writes) await single(index);
+      return;
+    }
+    for (const { index, position } of writes) {
+      const event = events[index];
+      if (!results[position].meta.changes) {
+        errors.set(index, new ProjectConflictError(event.kind, event.data.id ?? ""));
+        continue;
+      }
+      if (event.kind === "observation") {
+        const row = results[position + 1].results[0];
+        if (row) {
+          try {
+            await finishObservation(env, projectId, event.data, row);
+          } catch (err) {
+            errors.set(index, err);
+          }
+        }
+      }
+    }
+  };
+  for (const [index, event] of events.entries()) {
+    // Config validation and replacing a prior correction require reads.
+    if (event.kind === "score" && (event.data.configId || event.data.dataType === "CORRECTION")) {
+      await flush();
+      await single(index);
+      continue;
+    }
+    try {
+      if (event.kind === "trace") {
+        statements.push(prepareTrace(env, projectId, event.data));
+        traces.add(event.data.id);
+      } else if (event.kind === "observation") {
+        const o = event.data;
+        const stmt = prepareObservation(env, projectId, o);
+        ensure(o.traceId, o.startTime);
+        statements.push(stmt);
+      } else {
+        const s = { ...event.data, id: event.data.id ?? crypto.randomUUID() };
+        const normalized = await normalizeScore(env, projectId, s);
+        const timestamp = s.timestamp ?? nowIso();
+        if (s.traceId) ensure(s.traceId, timestamp);
+        events[index] = { kind: "score", data: s };
+        statements.push(prepareScore(env, projectId, s, s.id, timestamp, normalized));
+      }
+      pending.push({ index, position: statements.length - 1 });
+      if (event.kind === "observation") statements.push(mergedObservation(env, projectId, event.data.id));
+    } catch (err) {
+      errors.set(index, err);
+    }
+    if (pending.length >= 20) await flush();
+  }
+  await flush();
+  return errors;
 }
 
 export class ValidationError extends Error {}
