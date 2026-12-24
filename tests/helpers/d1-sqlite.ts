@@ -41,6 +41,12 @@ class Stmt {
     const rows = this.db.prepare(this.sql).all(...this.params) as Record<string, unknown>[];
     return { results: rows.map((r) => ({ ...r })) as T[], success: true, meta: {} };
   }
+  executeBatchItem() {
+    const stmt = this.db.prepare(this.sql);
+    if (/^\s*SELECT/i.test(this.sql)) return { results: stmt.all(...this.params), success: true, meta: {} };
+    const r = stmt.run(...this.params);
+    return { results: [], success: true, meta: { changes: Number(r.changes), last_row_id: Number(r.lastInsertRowid) } };
+  }
   async run() {
     await pause(this.jitterMs);
     const r = this.db.prepare(this.sql).run(...this.params);
@@ -56,7 +62,18 @@ export function createD1(migrationsDir: string, opts: D1Options = {}) {
   return {
     raw: db,
     prepare: (sql: string) => new Stmt(db, sql, [], opts.jitterMs ?? 0),
-    batch: async (stmts: Stmt[]) => Promise.all(stmts.map((s) => s.run())),
+    batch: async (stmts: Stmt[]) => {
+      await pause(opts.jitterMs ?? 0);
+      db.exec("BEGIN");
+      try {
+        const results = stmts.map((s) => s.executeBatchItem());
+        db.exec("COMMIT");
+        return results;
+      } catch (err) {
+        db.exec("ROLLBACK");
+        throw err;
+      }
+    },
     exec: async (sql: string) => {
       db.exec(sql);
       return { count: 0, duration: 0 };

@@ -50,6 +50,16 @@ describe("Langfuse write paths under /api/public", () => {
     expect((await call("POST", "/api/public/ingestion", { batch: [] }, "Basic " + btoa("pk:wrong"))).status).toBe(401);
   });
 
+  it("keeps explicit cost supplied by an update after a generation in the same batch", async () => {
+    const r = await call("POST", "/api/public/ingestion", { batch: [
+      { id: "create", type: "generation-create", body: { id: "g", traceId: "t", model: "gpt-4o", usage: { input: 100, output: 10 } } },
+      { id: "update", type: "generation-update", body: { id: "g", traceId: "t", costDetails: { total: 0.42 } } },
+    ] });
+    expect(r.json.errors).toEqual([]);
+    const t = await call("GET", "/v1/traces/t", undefined, `Bearer ${TOKEN}`);
+    expect(t.json.observations[0].costUsd).toBe(0.42);
+  });
+
   it("accepts the legacy single-object endpoints", async () => {
     expect((await call("POST", "/api/public/traces", { id: "t2", name: "ask-ai", userId: "v1", input: { query: "RAG" }, metadata: { lang: "zh-TW" } })).json).toEqual({ id: "t2" });
     await call("POST", "/api/public/spans", { id: "sp2", traceId: "t2", name: "retrieval", startTime: "2026-12-06T10:00:00.000Z", endTime: "2026-12-06T10:00:00.300Z" });

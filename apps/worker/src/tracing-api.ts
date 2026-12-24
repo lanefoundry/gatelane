@@ -41,6 +41,9 @@ import {
   listTraces,
   upsertObservation,
   upsertTrace,
+  writeEvent,
+  writeIngestionBatch,
+  type IngestionWrite,
   type Level,
   type ObservationInput,
   type ObservationType,
@@ -191,14 +194,17 @@ const EVENT_OBSERVATION_TYPE: Record<string, ObservationType | undefined> = {
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
 export async function applyIngestionEvent(env: Env, projectId: string, ev: IngestionEvent): Promise<void> {
+  await writeEvent(env, projectId, parseEvent(ev));
+}
+
+function parseEvent(ev: IngestionEvent): IngestionWrite {
   if (!isObject(ev)) throw new ValidationError("event must be a JSON object");
   const body = ev.body;
   if (!body || typeof body !== "object") throw new ValidationError("event body is required");
   const type = ev.type ?? "";
-  if (type === "trace-create") return upsertTrace(env, projectId, toTraceInput(body, ev.timestamp));
+  if (type === "trace-create") return { kind: "trace", data: toTraceInput(body, ev.timestamp) };
   if (type === "score-create") {
-    await insertScore(env, projectId, toScoreInput(body));
-    return;
+    return { kind: "score", data: toScoreInput(body) };
   }
   if (type in EVENT_OBSERVATION_TYPE) {
     const o = toObservationInput(body, EVENT_OBSERVATION_TYPE[type]);
@@ -209,7 +215,7 @@ export async function applyIngestionEvent(env: Env, projectId: string, ev: Inges
     }
     if (type === "event-create" && !o.endTime) o.endTime = o.startTime ?? ts(ev.timestamp);
     if (!o.startTime && type.endsWith("-create")) o.startTime = ts(ev.timestamp);
-    return upsertObservation(env, projectId, o);
+    return { kind: "observation", data: o };
   }
   throw new ValidationError(`unknown event type "${type}"`);
 }
@@ -233,16 +239,26 @@ const ingestionHandler = async (c: Context<AppEnv>) => {
 
   const successes: Array<{ id: string; status: number }> = [];
   const errors: Array<{ id: string; status: number; message: string }> = [];
+  const ids: string[] = [];
+  const writes: IngestionWrite[] = [];
+  const recordError = (id: string, err: unknown) => {
+    const status = err instanceof ProjectConflictError ? 409 : err instanceof ValidationError ? 400 : 500;
+    errors.push({ id, status, message: err instanceof Error ? err.message : String(err) });
+  };
   for (const { ev, i } of events) {
     const id = isObject(ev) && ev.id != null ? String(ev.id) : String(i);
     try {
-      await applyIngestionEvent(c.env, projectOf(c), ev);
-      successes.push({ id, status: 201 });
+      writes.push(parseEvent(ev));
+      ids.push(id);
     } catch (err) {
-      const status = err instanceof ProjectConflictError ? 409 : err instanceof ValidationError ? 400 : 500;
-      errors.push({ id, status, message: err instanceof Error ? err.message : String(err) });
+      recordError(id, err);
     }
   }
+  const failures = await writeIngestionBatch(c.env, projectOf(c), writes);
+  ids.forEach((id, index) => {
+    if (failures.has(index)) recordError(id, failures.get(index));
+    else successes.push({ id, status: 201 });
+  });
   return c.json({ successes, errors }, 207);
 };
 
